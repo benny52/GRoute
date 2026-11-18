@@ -60,6 +60,7 @@ func main() {
 	updError := flag.String("update-error", "", "set by hyroute-updater: why")
 	waitPID := flag.Uint("wait-pid", 0, "wait for the previous instance to exit before restarting")
 	resumeDPI := flag.String("resume-dpi", "", "resume the DPI page for the original Windows user")
+	resumeUser := flag.String("resume-user", "", "resume the original Windows user's GRoute after elevation")
 	movedFrom := flag.String("moved-from", "", "set after a move to Program Files: the old folder")
 	reconnect := flag.Bool("reconnect", false, "set by hyroute-updater (then report healthy) and after a move to Program Files: connect again")
 	atLogon := flag.Bool("autostart", false, "set by the sign-in task: start minimized")
@@ -89,6 +90,20 @@ func main() {
 
 	portable := isPortableBuild()
 	elevated := windows.GetCurrentProcessToken().IsElevated()
+	exe, err := os.Executable()
+	if err != nil {
+		fatalBox(err)
+	}
+	if portable {
+		killswitch.UseGRouteNames()
+		autostart.UseGRouteNames()
+	}
+	if *resumeUser != "" {
+		user, err := windows.GetCurrentProcessToken().GetTokenUser()
+		if !portable || !elevated || *waitPID == 0 || err != nil || user.User.Sid.String() != *resumeUser {
+			fatalBox(errors.New("для доступа к настройкам и Kill Switch GRoute нужны права администратора той же учётной записи Windows. Откройте GRoute снова под исходной учётной записью"))
+		}
+	}
 	if *resumeDPI != "" {
 		user, err := windows.GetCurrentProcessToken().GetTokenUser()
 		if !portable || !elevated || *waitPID == 0 || err != nil || user.User.Sid.String() != *resumeDPI {
@@ -102,9 +117,12 @@ func main() {
 	// Started at sign-in by the kill switch check: without a block to show
 	// HyRoute ends here, before anything with an effect (the instance
 	// claim would bring a running copy's window up).
-	if portable && (*ksCheck || *atLogon || *updEvent != "" || *updFrom != "" || *updFailed != "" || *movedFrom != "" || (*waitPID != 0 && !elevated && !runningInstalledGRoute()) || *reconnect) {
+	if portable && (*atLogon || *updEvent != "" || *updFrom != "" || *updFailed != "" || *movedFrom != "" || (*waitPID != 0 && !elevated && !runningInstalledGRoute()) || *reconnect) {
 		// Neither HyRoute's scheduled tasks nor its updater are entry
 		// points to the portable client. Never apply a restore on startup.
+		return
+	}
+	if *ksCheck && !killSwitchCheckAllowed(portable, installedGRoute(exe), elevated, protectedLocation(filepath.Dir(exe))) {
 		return
 	}
 	if !signInCheck(*ksCheck, killswitch.Leftover) {
@@ -118,10 +136,6 @@ func main() {
 	// A second start only brings the running copy's window up: nothing
 	// below may run twice. The instance mutex belongs to this thread.
 	runtime.LockOSThread()
-	exe, err := os.Executable()
-	if err != nil {
-		fatalBox(err)
-	}
 	paths, err := pathsForBuild(exe, portable, elevated)
 	if err != nil {
 		fatalBox(err)
@@ -304,20 +318,6 @@ func main() {
 		Test:    ctl.TestXray,
 	}
 	ctl.Base.Xray = xrayMgr.Path
-	// The kill switch lets HyRoute, Hysteria and Xray through, so they
-	// can reconnect while the internet is closed.
-	if !portable {
-		ctl.KillSwitch = &killswitch.Switch{Self: exe, Apps: func() []string {
-			return append(append([]string{exe}, coreMgr.Paths()...), xrayMgr.Paths()...)
-		}}
-		ctl.InitKillSwitch()
-	}
-	// A block left from before is what a start at sign-in has to show:
-	// the autostart task stands in for the kill switch check.
-	blocked := ctl.Status().KillSwitch == "blocking"
-	if *ksCheck {
-		ctl.Log.Info("started at sign-in by the kill switch check: a block from before closes the internet")
-	}
 	ctl.ListRunning = procinfo.ListRunning
 	// netmodes: New only allocates; nothing is read until «Сети» is used.
 	ctl.NetWatcher = netwatch.New()
@@ -367,6 +367,16 @@ func main() {
 			return path, nil
 		}
 	}
+	// All supported cores must reconnect while the block is active,
+	// including a running core from before an update or rollback.
+	ctl.KillSwitch = &killswitch.Switch{Self: exe, ReadOnly: !elevated, Apps: func() []string {
+		return killSwitchApps(exe, coreMgr, xrayMgr, ctl.Updater.AWG)
+	}}
+	ctl.InitKillSwitch()
+	blocked := ctl.Status().KillSwitch == "blocking"
+	if *ksCheck {
+		ctl.Log.Info("started at sign-in by the kill switch check: a block from before closes the internet")
+	}
 	if !portable {
 		ctl.LegacyProxyUDP = fwrule.LegacyProxyUDP
 		ctl.KeepV12ProxyUDP() // before the window can show a proxy
@@ -403,10 +413,10 @@ func main() {
 		go ctl.RunScheduler(schedCtx)
 		go ctl.RunUpdateChecks(schedCtx)
 		go ctl.RunGeoUpdates(schedCtx)
-		go gui.syncKillSwitchCheck()
 	} else if !ctl.ZapretResume {
 		ctl.StartSavedZapret()
 	}
+	go gui.syncKillSwitchCheck()
 	go ctl.RunStats(schedCtx) // stats
 
 	// What connects at start follows the launch reason: an update, a

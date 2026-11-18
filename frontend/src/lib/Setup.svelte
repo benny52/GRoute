@@ -36,14 +36,13 @@
     { id: 'server', label: 'Сервер' },
     { id: 'check', label: 'Проверка' },
     { id: 'mode', label: 'Что через VPN' },
-    { id: 'launch', label: 'Запуск' },
+    { id: 'launch', label: 'Запуск и защита' },
     { id: 'done', label: 'Готово' },
   ];
 
   let sys = $state<SystemInfo | null>(null);
   // «Установка» only for a copy outside Program Files.
   const steps = $derived(all.filter((s) => {
-    if (s.id === 'launch') return !ui.portable;
     if (s.id === 'install') return !ui.portable && sys != null && !sys.protectedLocation;
     return true;
   }));
@@ -274,7 +273,7 @@
     error = '';
     try {
       if (auto?.allowed && wantAutostart !== auto.enabled) await api.SetAutostart(wantAutostart);
-      await api.SavePrefs({ ...(await api.Prefs()), autoConnect: wantConnect });
+      if (!ui.portable) await api.SavePrefs({ ...(await api.Prefs()), autoConnect: wantConnect });
       const cur = await api.Settings();
       if ((cur.killSwitch ?? false) !== wantKill) await api.SaveEngineOptions({ ...optionsOf(cur), killSwitch: wantKill });
       if (wantBrowser && ext && !(ext.installed && ext.on)) ext = await api.InstallBrowserExt();
@@ -554,26 +553,30 @@
               <span>GRoute будет запускаться сам, когда вы входите в Windows, и тихо ждать в трее — у часов в правом нижнем углу экрана.</span></span
             >
           </label>
-        {:else if auto}
+        {:else if auto && !ui.portable}
           <div class="note warn small">
             Запуск вместе с Windows доступен, только когда GRoute установлен в Program Files (шаг «Установка»). Его можно включить потом в «Настройках».
           </div>
         {/if}
-        <label class="opt">
+        {#if !ui.portable}<label class="opt">
           <input type="checkbox" bind:checked={wantConnect} />
           <span><b>Сразу подключаться после запуска</b>
             <span>Не нужно каждый раз нажимать кнопку: VPN включится сам, как только GRoute запустится.</span></span
           >
-        </label>
+        </label>{/if}
         <label class="opt">
-          <input type="checkbox" bind:checked={wantKill} />
-          <span><b>Kill switch: не пускать интернет мимо VPN</b>
+          <input type="checkbox" bind:checked={wantKill} disabled={!sys || sys.canRestartAsAdmin} />
+          <span><b>Kill Switch — защита при сбое</b>
             <span>
               Если GRoute вдруг закроется или сломается, {ui.mac ? 'macOS' : 'Windows'} закроет интернет, чтобы ничего не ушло без VPN. Интернет вернётся, когда вы снова
-              подключитесь или нажмёте «Открыть интернет». Нужно, если важно, чтобы ни один запрос не прошёл мимо VPN. Не уверены — не включайте.
+              подключитесь или нажмёте «Открыть интернет». Пока GRoute работает, маршруты «Напрямую» действуют как обычно. Защита включается после подключения VPN.
             </span></span
           >
         </label>
+        {#if sys?.canRestartAsAdmin}
+          <p class="muted small">Для включения защиты перезапустите GRoute от имени администратора. После перезапуска вернитесь к этому шагу.</p>
+          <RestartAsAdmin />
+        {/if}
         {#if ext?.host && extBrowsers.length}
           <label class="opt">
             <input type="checkbox" bind:checked={wantBrowser} />

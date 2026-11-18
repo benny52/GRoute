@@ -1,37 +1,45 @@
 <script lang="ts">
   // "Check profile": starts the profile's Hysteria (or uses the running
   // one) and tests TCP, the external IP, latency and UDP.
-  import { onMount } from 'svelte';
-  import { api, errText, formatResponseMs, type CheckResult, type ProfileSummary } from '../api';
+  import { onDestroy, onMount } from 'svelte';
+  import { errText, formatResponseMs, type CheckResult, type ProfileSummary } from '../api';
   import { hide } from '../state.svelte';
+  import { checkOne } from './batchCheck.svelte';
 
   let { profile, onclose }: { profile: ProfileSummary; onclose: () => void } = $props();
 
   let res = $state<CheckResult | null>(null);
   let error = $state('');
   let running = $state(true);
+  let closed = false;
+  let attempt = 0;
 
   async function run() {
     running = true;
     error = '';
     res = null;
+    const current = ++attempt;
+    const id = profile.id;
     try {
-      res = await api.CheckProfile(profile.id);
+      const result = await checkOne(id);
+      if (!closed && current === attempt) res = result;
     } catch (e) {
-      error = errText(e);
+      if (!closed && current === attempt) error = errText(e);
     }
-    running = false;
+    if (!closed && current === attempt) running = false;
   }
 
-  onMount(run);
+  onMount(() => { void run(); });
+  onDestroy(() => { closed = true; });
 </script>
 
-<div class="backdrop" role="presentation" onclick={(e) => e.target === e.currentTarget && !running && onclose()}>
+<div class="backdrop" role="presentation" onclick={(e) => e.target === e.currentTarget && onclose()}>
   <div class="dialog panel">
     <h2>Проверка профиля «{hide(profile.name)}»</h2>
     <p>{#if profile.protocol === 'amneziawg'}{profile.engine}{:else}{profile.protocol === 'vless' ? 'VLESS' : 'Hysteria 2'} · {profile.engine}{/if}</p>
     {#if running}
       <p class="muted">Проверяем соединение…</p>
+      <p class="muted small">Окно можно закрыть. Проверка продолжится в фоне, результат появится в карточке сервера.</p>
     {/if}
     {#if error}<div class="note error">{hide(error)}</div>{/if}
     {#if res}
@@ -52,7 +60,7 @@
     {/if}
     <div class="row end">
       <button onclick={run} disabled={running}>Повторить</button>
-      <button class="primary" onclick={onclose} disabled={running}>Закрыть</button>
+      <button class="primary" onclick={onclose}>Закрыть</button>
     </div>
   </div>
 </div>

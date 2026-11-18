@@ -32,7 +32,7 @@ import (
 // (taskName). Earlier versions made one task named TaskName for whoever
 // turned autostart on last; it still counts for its user and is replaced
 // by the per-user task on the next change.
-const TaskName = "HyRoute"
+var TaskName = "HyRoute"
 
 // taskName is the task of the user with sid.
 func taskName(sid string) string { return startTask.taskName(sid) }
@@ -59,6 +59,15 @@ var (
 	checkTask = kind{CheckTaskName, CheckFlag,
 		"Shows HyRoute when you sign in while its kill switch still blocks the internet; otherwise HyRoute exits at once (HyRoute: Settings, Kill switch)."}
 )
+
+// UseGRouteNames isolates task discovery, creation and legacy cleanup.
+// Called once before the application starts its background workers.
+func UseGRouteNames() {
+	TaskName = "GRoute"
+	startTask = kind{TaskName, Flag, "Starts GRoute when you sign in."}
+	checkTask = kind{"GRoute kill switch", CheckFlag,
+		"Shows GRoute when its kill switch still blocks the internet after a previous session."}
+}
 
 // taskName is the task of kind k of the user with sid. cmd/hyroutectl
 // (taskName, for "hyroutectl start") names the start task the same way.

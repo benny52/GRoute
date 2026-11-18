@@ -145,7 +145,7 @@ func (c *Controller) zapretHealOnce(ctx context.Context) {
 		// is blocked so that one can help, says the network is up.
 		up := false
 		for _, t := range targets {
-			if r := zapretCheckFunc(ctx, 0, zapret.Checks(t, cfg.Sites)); r.OK || r.Bypassable() {
+			if r := c.zapretCheck(ctx, 0, zapret.Checks(t, cfg.Sites)); r.OK || r.Bypassable() {
 				up = true
 				break
 			}
@@ -193,7 +193,7 @@ func (c *Controller) zapretHealOnce(ctx context.Context) {
 	var need []zapret.Target
 	var notes []string
 	for _, t := range failing {
-		r := zapretCheckFunc(ctx, 0, urls(t))
+		r := c.zapretCheck(ctx, 0, urls(t))
 		_, planned := cfg.PlanFor(t, key)
 		switch {
 		case r.OK && !planned:
@@ -239,7 +239,7 @@ func (c *Controller) healCheck(ctx context.Context, slot int, ts []zapret.Target
 	}
 	ch := make(chan res, len(ts))
 	for _, t := range ts {
-		go func() { ch <- res{t, zapretCheckFunc(ctx, slot, urls(t))} }()
+		go func() { ch <- res{t, c.zapretCheck(ctx, slot, urls(t))} }()
 	}
 	var bad []zapret.Target
 	how := map[zapret.Target]zapret.Result{}

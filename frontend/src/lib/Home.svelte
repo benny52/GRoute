@@ -364,17 +364,23 @@
         <b>Kill switch закрыл интернет</b>
         <p class="muted small">
           GRoute закрылся или перестал маршрутизировать трафик без команды «Отключить», поэтому соединения не выпускаются
-          напрямую. Работают только локальная сеть, DNS-запросы {ui.mac ? "macOS" : "Windows к DNS-серверам сети"}, сам GRoute, Hysteria и Xray. Подключитесь
+          напрямую. Работают только локальная сеть, DNS-запросы {ui.mac ? "macOS" : "Windows к DNS-серверам сети"}, сам GRoute, Hysteria, Xray и AmneziaWG. Подключитесь
           снова или откройте интернет.
         </p>
       </div>
       <!-- Off while a start is under way (autoconnect at logon): Reconnect
            would wait for it and then tear the new session down. -->
-      <button class="primary" onclick={reconnect} disabled={busy || st.state === 'starting' || ui.profiles.length === 0}>Подключиться</button>
-      <button onclick={unblock}>Открыть интернет</button>
+      {#if sys?.canRestartAsAdmin}
+        <RestartAsAdmin />
+      {:else}
+        <button class="primary" onclick={reconnect} disabled={busy || st.state === 'starting' || ui.profiles.length === 0}>Подключиться</button>
+        <button onclick={unblock}>Открыть интернет</button>
+      {/if}
     </section>
   {:else if st?.killSwitchError}
-    <div class="note warn">Kill switch не включился: {hide(st.killSwitchError)}</div>
+    <div class="note warn">Kill Switch — {hide(st.killSwitchError)}
+      {#if sys?.canRestartAsAdmin && !ui.profiles.length}<RestartAsAdmin />{/if}
+    </div>
   {/if}
 
   {#if sys && ui.portable && !ui.installed}

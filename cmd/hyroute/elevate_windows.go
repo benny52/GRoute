@@ -60,11 +60,12 @@ func launchAsAdmin(exe string, pid int, resumeDPI bool) error {
 	verb, _ := windows.UTF16PtrFromString("runas")
 	cwd, _ := windows.UTF16PtrFromString(filepath.Dir(exe))
 	options := "--wait-pid=" + strconv.Itoa(pid)
+	user, err := windows.GetCurrentProcessToken().GetTokenUser()
+	if err != nil {
+		return fmt.Errorf("не удалось определить владельца настроек GRoute: %w", err)
+	}
+	options += " --resume-user=" + user.User.Sid.String()
 	if resumeDPI {
-		user, err := windows.GetCurrentProcessToken().GetTokenUser()
-		if err != nil {
-			return fmt.Errorf("не удалось определить владельца настроек GRoute: %w", err)
-		}
 		options += " --resume-dpi=" + user.User.Sid.String()
 	}
 	args, _ := windows.UTF16PtrFromString(options)
