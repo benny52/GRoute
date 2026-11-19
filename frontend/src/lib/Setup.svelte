@@ -27,6 +27,7 @@
   import RestartAsAdmin from './RestartAsAdmin.svelte';
   import TargetOptions from './TargetOptions.svelte';
   import RouteWizard from './RouteWizard.svelte';
+  import SetupGeo from './SetupGeo.svelte';
 
   let { onclose, go }: { onclose: () => void; go: (page: string) => void } = $props();
 
@@ -285,6 +286,8 @@
   }
 
   // ---- done ----
+  let geoReady = $state(false);
+
   async function openBrowser(id: string) {
     if (openingBrowser) return;
     openingBrowser = true;
@@ -602,6 +605,9 @@
         </div>
       {/if}
     {:else if step === 'done'}
+      {#if !geoReady}
+        <SetupGeo onready={() => (geoReady = true)} onskip={later} />
+      {:else}
       <h1>Всё готово!</h1>
       <div class="summary">
         <div><span class="muted">Основной сервер</span><b>{mainText() || 'Выберите на главной'}</b></div>
@@ -647,6 +653,7 @@
           </ul>
         </div>
       </div>
+      {/if}
     {/if}
 
     {#if error}<div class="note error">{hide(error)}</div>{/if}
@@ -668,7 +675,7 @@
       <button class="primary big" onclick={next} disabled={checking && !check && !groupCheck}>{checkBad ? 'Всё равно дальше' : 'Дальше'}<Icon name="arrow" size={16} /></button>
     {:else if step === 'launch'}
       <button class="primary big" onclick={applyLaunch} disabled={busy || !auto}>{busy ? 'Сохраняю…' : 'Дальше'}<Icon name="arrow" size={16} /></button>
-    {:else if step === 'done'}
+    {:else if step === 'done' && geoReady}
       <button class="ghost" onclick={later} disabled={busy}>Закрыть, подключусь потом</button>
       {#if sys?.canRestartAsAdmin}
         <RestartAsAdmin />

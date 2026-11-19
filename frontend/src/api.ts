@@ -252,6 +252,12 @@ export interface GeoInfo {
   popular: GeoCategory[];
 }
 
+export interface WizardGeoPlan {
+  files: string[];
+  used: string[];
+  warnings: string[];
+}
+
 // «Навести порядок»: suggestions for the rule list (rules.Tidy; 'browser'
 // is the app's own, for the extension's rules by route).
 export type Tidy = {
@@ -742,6 +748,8 @@ interface GUI {
   RollbackSubscription(id: string): Promise<MergeStats>;
   SetSubscriptionProxies(id: string, p: SubProxiesInput | null): Promise<void>;
   GeoInfo(): Promise<GeoInfo>;
+  WizardGeoPlan(): Promise<WizardGeoPlan>;
+  PrepareWizardGeo(): Promise<void>;
   UpdateGeo(force: boolean): Promise<{ changed: boolean; notes: string[] }>;
   RollbackGeo(): Promise<void>;
   SetGeoPrefs(source: string, siteURL: string, ipURL: string, auto: boolean, hours: number): Promise<void>;

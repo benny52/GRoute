@@ -1,6 +1,8 @@
 # План развития GRoute
 
-Текущая задача в `dev` — [проверки DPI вне VPN, Kill Switch и результаты диагностики серверов](openspec/changes/fix-checks-and-enable-kill-switch/tasks.md).
+В `dev` — [подготовка баз выбранных правил при завершении мастера](openspec/changes/prepare-wizard-rule-databases/tasks.md).
+
+В тестовой сборке 0.1.7 — [проверки DPI вне VPN, Kill Switch и результаты диагностики серверов](openspec/changes/fix-checks-and-enable-kill-switch/tasks.md).
 
 Последняя [сверка с HyRoute v1.3.35](docs/upstream-review-2026-11-18.md) выполнена 18 ноября 2026 года.
 

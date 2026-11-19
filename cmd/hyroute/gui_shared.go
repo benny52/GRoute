@@ -312,6 +312,10 @@ func (g *GUI) CheckUpdates() app.UpdatesState { return g.ctl.CheckUpdates() }
 // Rule databases (geosite/geoip).
 func (g *GUI) GeoInfo() app.GeoInfo { return g.ctl.GeoInfo() }
 
+func (g *GUI) WizardGeoPlan() (app.WizardGeoPlan, error) { return g.ctl.WizardGeoPlan() }
+
+func (g *GUI) PrepareWizardGeo() error { return g.ctl.PrepareWizardGeo(g.life) }
+
 func (g *GUI) UpdateGeo(force bool) (geodata.Result, error) {
 	return g.ctl.UpdateGeo(g.life, force)
 }
