@@ -21,7 +21,7 @@
   // Setup reads and writes the same settings as the pages, each save built
   // on a fresh copy (its revision), so it never undoes a change made
   // elsewhere meanwhile.
-  import { ui, hide, hideUserPath, serverLabel, mainTarget, mainText, profileName, setupStep, setSetupStep, finishSetup } from '../state.svelte';
+  import { ui, hide, hideMsg, hidePath, hideUserPath, serverLabel, mainTarget, mainText, profileName, setupStep, setSetupStep, finishSetup } from '../state.svelte';
   import Icon from './Icon.svelte';
   import BrowserPageFallback from './BrowserPageFallback.svelte';
   import RestartAsAdmin from './RestartAsAdmin.svelte';
@@ -29,7 +29,7 @@
   import RouteWizard from './RouteWizard.svelte';
   import SetupGeo from './SetupGeo.svelte';
 
-  let { onclose, go }: { onclose: () => void; go: (page: string) => void } = $props();
+  let { onclose, go, savedBeforeSetup }: { onclose: () => void; go: (page: string) => void; savedBeforeSetup: boolean } = $props();
 
   const all = [
     { id: 'hello', label: 'Знакомство' },
@@ -373,6 +373,12 @@
     {#if ui.status?.loadError}<div class="note error">Настройки не загружены: {hide(ui.status.loadError)}</div>{/if}
     {#if step === 'hello'}
       <h1>Добро пожаловать!</h1>
+      {#if savedBeforeSetup}
+        <p class="note ok">Копия сохранена: {hidePath(ui.backupPath)}</p>
+        {#if ui.backupWarnings.length}
+          <ul class="note warn">{#each ui.backupWarnings as msg}<li>{hideMsg(msg)}</li>{/each}</ul>
+        {/if}
+      {/if}
       <p class="lead">
         GRoute — VPN, в котором вы сами выбираете, что через него пускать: отдельные сервисы и программы или весь интернет. Всё остальное
         работает напрямую, как без VPN.

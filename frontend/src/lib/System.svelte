@@ -245,11 +245,7 @@
     </div>
   </section>
 
-  {#if ui.expert}
-    <Backup />
-  {:else}
-    <Backup undoOnly />
-  {/if}
+  <Backup />
 
   <section class="card">
     <h2><Icon name="download" size={17} /> {ui.portable ? 'Обновления ядер' : 'Обновления'}</h2>

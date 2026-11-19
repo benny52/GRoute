@@ -23,7 +23,7 @@ import (
 // store.WriteUserFile / ReadUserFile, as the user could without elevation.
 
 var backupFilters = []runtime.FileFilter{
-	{DisplayName: "Резервная копия HyRoute (*.hyroute-backup)", Pattern: "*" + backup.Ext},
+	{DisplayName: "Резервная копия (*.hyroute-backup)", Pattern: "*" + backup.Ext},
 }
 
 func (g *GUI) BackupContents(secrets bool) []app.BackupSectionInfo {
@@ -37,6 +37,23 @@ type BackupSaved struct {
 	Warnings []app.BackupMsg `json:"warnings"`
 }
 
+func backupSaveOptions(dir string, folderErr error, now time.Time) runtime.SaveDialogOptions {
+	options := runtime.SaveDialogOptions{
+		Title:            "Сохранить резервную копию",
+		DefaultDirectory: dir,
+		DefaultFilename:  "HyRoute-" + now.Format("2006-01-02") + backup.Ext,
+		Filters:          backupFilters,
+	}
+	if dir != "" || folderErr != nil {
+		options.DefaultFilename = "GRoute-" + now.Format("2006-01-02_15-04-05.000") + backup.Ext
+	}
+	if folderErr != nil {
+		options.Title = "Папка Backup недоступна. Выберите, где сохранить резервную копию"
+		options.DefaultDirectory = ""
+	}
+	return options
+}
+
 // ExportBackup builds the file first (password checks and encryption), then
 // asks where to save it.
 func (g *GUI) ExportBackup(o app.BackupExportOptions) (BackupSaved, error) {
@@ -44,11 +61,8 @@ func (g *GUI) ExportBackup(o app.BackupExportOptions) (BackupSaved, error) {
 	if err != nil {
 		return BackupSaved{}, err
 	}
-	path, err := g.win.saveFile(runtime.SaveDialogOptions{
-		Title:           "Сохранить резервную копию HyRoute",
-		DefaultFilename: "HyRoute-" + time.Now().Format("2006-01-02") + backup.Ext,
-		Filters:         backupFilters,
-	})
+	dir, folderErr := g.defaultBackupFolder(true)
+	path, err := g.win.saveFile(backupSaveOptions(dir, folderErr, time.Now()))
 	if err != nil || path == "" {
 		return BackupSaved{}, err
 	}
@@ -70,10 +84,13 @@ func (g *GUI) ExportBackup(o app.BackupExportOptions) (BackupSaved, error) {
 // OpenBackup asks for a file and opens it (HyRoute 1.2.0's .hyroute files
 // too); a cancelled dialog is Token "".
 func (g *GUI) OpenBackup() (app.BackupOpened, error) {
+	// If Backup is unavailable, old exports in other folders are still usable.
+	dir, _ := g.defaultBackupFolder(false)
 	path, err := g.win.openFile(runtime.OpenDialogOptions{
-		Title: "Выберите резервную копию HyRoute",
+		Title:            "Выберите резервную копию",
+		DefaultDirectory: dir,
 		Filters: []runtime.FileFilter{
-			{DisplayName: "Резервная копия HyRoute (*.hyroute-backup, *.hyroute)", Pattern: "*" + backup.Ext + ";*" + backup.LegacyExt},
+			{DisplayName: "Резервная копия (*.hyroute-backup, *.hyroute)", Pattern: "*" + backup.Ext + ";*" + backup.LegacyExt},
 			{DisplayName: "Все файлы (*.*)", Pattern: "*.*"},
 		},
 	})

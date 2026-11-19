@@ -312,8 +312,13 @@ func asBrowserUser(sid string, f func() error) error {
 	if err != nil || user.User.Sid.String() != sid || shell.IsElevated() {
 		return errors.New("для установки расширения откройте GRoute без прав администратора")
 	}
+	return asUserToken(shell, f)
+}
+
+// asUserToken runs f on a separate thread with the supplied user's rights.
+func asUserToken(token windows.Token, f func() error) error {
 	var imp windows.Token
-	if err := windows.DuplicateTokenEx(shell, windows.TOKEN_IMPERSONATE|windows.TOKEN_QUERY, nil, windows.SecurityImpersonation, windows.TokenImpersonation, &imp); err != nil {
+	if err := windows.DuplicateTokenEx(token, windows.TOKEN_IMPERSONATE|windows.TOKEN_QUERY, nil, windows.SecurityImpersonation, windows.TokenImpersonation, &imp); err != nil {
 		return err
 	}
 	defer imp.Close()

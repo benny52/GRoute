@@ -1,16 +1,12 @@
 <script lang="ts">
   // «Резервная копия» in Settings: save a .hyroute-backup file
   // (BackupSave), restore one (the global BackupRestore dialog) and take the
-  // last restore back («Вернуть как было»). undoOnly (the simple interface):
-  // only the last restore's note, and only while there is one — the restore
-  // dialog is reachable from Home there, and its texts point here.
+  // last restore back («Вернуть как было»).
   import { onMount } from 'svelte';
   import { api, errText, fmtDateTime, type BackupMsg, type BackupUndoInfo } from '../api';
-  import { ui, hideFile, hidePath, hidePaths, hideMsg, startRestore, confirmUnsaved, afterRestore } from '../state.svelte';
+  import { ui, hideFile, hidePath, hidePaths, hideMsg, noteBackup as note, startRestore, confirmUnsaved, afterRestore } from '../state.svelte';
   import Icon from './Icon.svelte';
   import BackupSave from './BackupSave.svelte';
-
-  let { undoOnly = false }: { undoOnly?: boolean } = $props();
 
   let saving = $state(false);
   let undo = $state<BackupUndoInfo | null>(null);
@@ -36,12 +32,6 @@
   });
 
   const connected = $derived(!!ui.status && ui.status.state !== 'disconnected' && !(ui.status.state === 'error' && !ui.status.stats));
-
-  function note(text: string, path = '', warnings: BackupMsg[] = []) {
-    ui.backupNote = text;
-    ui.backupPath = path;
-    ui.backupWarnings = warnings;
-  }
 
   async function undoRestore() {
     if (!undo) return;
@@ -80,19 +70,15 @@
   }
 </script>
 
-{#if !undoOnly || undo?.available || ui.backupNote || error}
 <section class="card">
   <h2><Icon name="database" size={17} /> Резервная копия</h2>
-  {#if !undoOnly}
   <p class="muted small">
-    Серверы, подписки, правила, прокси и настройки в одном файле <code>.hyroute-backup</code> — для переноса на другой компьютер или на случай переустановки
-    Windows.
+    Чтобы вернуть настройки до мастера, выберите сохранённый файл <code>.hyroute-backup</code>. Перед восстановлением GRoute покажет, какие настройки изменятся.
   </p>
   <div class="row">
     <button class="primary" onclick={() => ((saving = true), note(''))}><Icon name="download" size={15} />Сохранить копию…</button>
     <button onclick={() => (note(''), startRestore())}><Icon name="folder" size={15} />Восстановить из копии…</button>
   </div>
-  {/if}
   {#if undo?.available}
     <div class="note info row">
       <span class="grow">
@@ -119,7 +105,6 @@
   {/if}
   {#if error}<div class="note error">{hidePaths(error)}</div>{/if}
 </section>
-{/if}
 
 {#if saving}
   <BackupSave onclose={saved} />
