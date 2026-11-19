@@ -1,6 +1,6 @@
 # План развития GRoute
 
-В `dev` — [резервная копия перед повторной настройкой](openspec/changes/offer-backup-before-setup/tasks.md) и [подготовка баз выбранных правил при завершении мастера](openspec/changes/prepare-wizard-rule-databases/tasks.md).
+В [тестовой сборке 0.1.8](docs/release-notes/groute-portable-0.1.8.md) — [резервная копия перед повторной настройкой](openspec/changes/offer-backup-before-setup/tasks.md) и [подготовка баз выбранных правил при завершении мастера](openspec/changes/prepare-wizard-rule-databases/tasks.md).
 
 В тестовой сборке 0.1.7 — [проверки DPI вне VPN, Kill Switch и результаты диагностики серверов](openspec/changes/fix-checks-and-enable-kill-switch/tasks.md).
 
