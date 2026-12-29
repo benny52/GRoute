@@ -37,11 +37,23 @@ type trayRS struct {
 // trayTitleMax: longer names are cut (and end with «…»).
 const trayTitleMax = 40
 
+func regionalIndicator(r rune) bool { return r >= 0x1f1e6 && r <= 0x1f1ff }
+
 // trayMenuText is a name as a menu shows it: cut to trayTitleMax runes,
 // then '&' doubled (a single one would underline the next letter).
 func trayMenuText(s string) string {
 	if utf8.RuneCountInString(s) > trayTitleMax {
-		s = string([]rune(s)[:trayTitleMax]) + "…"
+		r := []rune(s)
+		end := trayTitleMax
+		// Avoid leaving half of a flag at the end of a long title.
+		if regionalIndicator(r[end]) {
+			start := end
+			for start > 0 && regionalIndicator(r[start-1]) {
+				start--
+			}
+			end -= (end - start) % 2
+		}
+		s = string(r[:end]) + "…"
 	}
 	return strings.ReplaceAll(s, "&", "&&")
 }

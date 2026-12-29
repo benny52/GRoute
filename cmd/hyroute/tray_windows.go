@@ -23,7 +23,7 @@ type trayState struct {
 	// missing: the icon did not come up, so the window stays in the
 	// taskbar instead of hiding (set under mu, read without it).
 	missing atomic.Bool
-	// restart: systray.Run returns because watchTray starts it over.
+	// restart: the tray loop returns because watchTray starts it over.
 	restart atomic.Bool
 	// gen numbers the runs of systray (set under mu, see startTray).
 	// build is held while trayReady builds a run's menu, and by
@@ -94,7 +94,7 @@ func (g *GUI) startTray() {
 			g.tray.gen, g.tray.thread, g.tray.started = gen, thread, true
 			g.tray.mu.Unlock()
 			g.tray.restart.Store(false)
-			systray.Run(func() { g.trayReady(gen) }, g.trayExit)
+			runTrayWithFlags(thread, func() { g.trayReady(gen) }, g.trayExit)
 			if !g.tray.restart.Load() {
 				return
 			}
@@ -135,7 +135,7 @@ func (g *GUI) watchTray(pause time.Duration, restart func() bool) {
 	}
 }
 
-// restartTray closes systray's hidden window, so that systray.Run returns
+// restartTray closes systray's hidden window, so that the tray loop returns
 // and startTray runs it again on thread. Only while Explorer's taskbar is
 // there to take the icon, and not under a trayReady building the menu
 // (build): that run's icon is up. A run closed before its trayReady came
@@ -273,7 +273,7 @@ func (g *GUI) renewTray() {
 
 // quitTray removes the tray icon when HyRoute exits, and no run of
 // systray begins after it. systray.Quit calls the exit function that the
-// first systray.Run registers and panics before it, and the tray may wait
+// first systray.Register sets and panics before it, and the tray may wait
 // for Explorer's taskbar that long (see startTray). A run that has not
 // made its window yet quits in trayReady.
 func (g *GUI) quitTray() {
@@ -281,7 +281,7 @@ func (g *GUI) quitTray() {
 	g.tray.closed.Store(true)
 	started, thread := g.tray.started, g.tray.thread
 	g.tray.mu.Unlock()
-	// systray.Run registers first, then makes the window.
+	// systray.Register runs first, then makes the window.
 	if started && trayWindow(thread) != 0 {
 		systray.Quit()
 	}

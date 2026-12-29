@@ -44,6 +44,8 @@ Twemoji Country Flags font, from the country-flag-emoji-polyfill package
 (https://github.com/talkjs/country-flag-emoji-polyfill)
   Font: graphics by Twemoji (c) Twitter, Inc. and other contributors,
   licensed under CC-BY 4.0 (https://creativecommons.org/licenses/by/4.0/).
+  The Windows tray flag images were rasterized and resized from this font
+  for GRoute and are also provided under CC-BY 4.0.
   Package: MIT.
 
 Icons are drawn after Lucide (https://lucide.dev), ISC License.

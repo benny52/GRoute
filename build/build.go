@@ -17,3 +17,9 @@ var Deps []byte
 //
 //go:embed windows/icon.png
 var Icon []byte
+
+// TrayFlags is the 26 × 26 atlas rendered by scripts/render-tray-flags.cjs
+// from the bundled Twemoji Country Flags font (see THIRD-PARTY-NOTICES.txt).
+//
+//go:embed windows/tray-flags.png
+var TrayFlags []byte
