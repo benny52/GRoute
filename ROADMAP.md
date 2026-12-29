@@ -1,8 +1,8 @@
 # План развития GRoute
 
-[Стабильный выпуск GRoute 0.1.12 для Windows](https://github.com/benny52/GRoute/releases/tag/portable-0.1.12) · [Что изменилось](docs/release-notes/groute-portable-0.1.12.md) · [История версий](CHANGELOG.md).
+[Стабильный выпуск GRoute 0.1.13 для Windows](https://github.com/benny52/GRoute/releases/tag/portable-0.1.13) · [Что изменилось](docs/release-notes/groute-portable-0.1.13.md) · [История версий](CHANGELOG.md).
 
-В `dev` после 0.1.12 подготовлены [график трафика на главной](openspec/changes/add-home-traffic-chart/tasks.md), [проверки скорости и доступности сервисов](openspec/changes/add-server-diagnostics/tasks.md) и [выбор бета-версий](openspec/changes/add-groute-beta-channel/tasks.md). Проверки на работающем VPN и установка опубликованной беты остаются отдельным этапом.
+В 0.1.13 добавлены [график трафика на главной](openspec/changes/add-home-traffic-chart/tasks.md), [проверки скорости и доступности сервисов](openspec/changes/add-server-diagnostics/tasks.md) и [выбор бета-версий](openspec/changes/add-groute-beta-channel/tasks.md). Проверки на работающем VPN и установка опубликованной беты остаются отдельным этапом.
 
 В 0.1.12 исправлен [порядок цифровых эмодзи и флагов в трее](openspec/changes/render-tray-country-flags/tasks.md).
 
