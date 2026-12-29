@@ -10,7 +10,7 @@
   <img src="docs/screenshots/home.png" width="860" alt="Главная GRoute с основным сервером, скоростью VPN и работающими серверами">
 </p>
 
-[Скачать GRoute 0.1.11 для Windows x64](https://github.com/benny52/GRoute/releases/tag/portable-0.1.11) · [Что изменилось](CHANGELOG.md) · [План развития](ROADMAP.md)
+[Скачать GRoute 0.1.12 для Windows x64](https://github.com/benny52/GRoute/releases/tag/portable-0.1.12) · [Что изменилось](CHANGELOG.md) · [План развития](ROADMAP.md)
 
 GRoute направляет трафик программ и сайтов через выбранные серверы, напрямую или в блокировку. Для каждого VPN-правила можно выбрать сервер с главной, конкретный сервер или группу и задать порядок запасных. Поддерживаются VLESS, Hysteria 2 и AmneziaWG. Подписки и профили правил можно менять независимо друг от друга.
 
