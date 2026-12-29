@@ -344,6 +344,15 @@
   </span>
 {/snippet}
 
+{#snippet tunSwitch()}
+  {#if !ui.mac && settings}
+    <label class="check tun-switch" title="Виртуальный сетевой адаптер Windows. При смене режима GRoute переподключит активный профиль.">
+      <input type="checkbox" checked={!!settings.windowsTUN} disabled={busy || !sys || st?.state === 'starting'}
+        onchange={(e) => settle(e, (el) => setTun(el.checked), () => !!settings?.windowsTUN)} /> Режим TUN
+    </label>
+  {/if}
+{/snippet}
+
 <div class="home">
   <section class="hero card tone-{tone}">
     <button class="power" onclick={toggle} disabled={busy || st?.state === 'starting' || (!online && (ui.profiles.length === 0 || sys?.canRestartAsAdmin))} title={online ? 'Отключить' : sys?.canRestartAsAdmin ? 'Для подключения нужны права администратора' : 'Подключить'}>
@@ -364,12 +373,7 @@
       {#if online && st?.tunnels.length}
         <div class="vpn-speed"><span>Общая скорость VPN</span> {@render speedLine(speeds?.total)}</div>
       {/if}
-      {#if !ui.mac && settings}
-        <label class="check" title="Виртуальный сетевой адаптер Windows. При смене режима GRoute переподключит активный профиль.">
-          <input type="checkbox" checked={!!settings.windowsTUN} disabled={busy || !sys || st?.state === 'starting'}
-            onchange={(e) => settle(e, (el) => setTun(el.checked), () => !!settings?.windowsTUN)} /> Режим TUN
-        </label>
-      {/if}
+      {#if !ui.profiles.length}{@render tunSwitch()}{/if}
       {#if error}<div class="note error">{hide(error)}</div>{/if}
       {#if !online && sys?.canRestartAsAdmin && ui.profiles.length}
         <p>Для подключения VPN нужны права администратора. После перезапуска нажмите «Подключить».</p>
@@ -490,7 +494,7 @@
   {:else}
     <div class="grid">
       <section class="card">
-        <h2>Что идёт через VPN</h2>
+        <h2>Маршрутизация</h2>
         {#if (ui.status?.ruleset?.count ?? 0) >= 2 && rsView?.saved}
           <label class="rs">
             <span class="muted small">Профиль правил</span>
@@ -514,6 +518,7 @@
             Через VPN идут только программы и сайты из правил, а всё остальное блокируется: так выбрано в «Правила → Всё остальное».
           {/if}
         </p>
+        {@render tunSwitch()}
         <button class="ghost" onclick={() => go('rules')}>
           <Icon name="rules" size={16} />{ruleCount ? `Правила: ${ruleCount}` : 'Добавить правила'}<Icon name="arrow" size={15} />
         </button>
@@ -651,8 +656,10 @@
 
   .grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
   .seg.wide { display: flex; }
-  .seg.wide button { flex: 1; }
+  .seg.wide button { flex: 1; min-width: 0; white-space: normal; }
   .explain { margin: 10px 0 12px; min-height: 36px; }
+  label.tun-switch { display: flex; width: fit-content; margin-block: 8px; }
+  .tun-switch input { margin: 0; }
   .main-select { width: 100%; font-size: 15px; padding: 9px 12px; }
   .sub { margin: 8px 0 0; }
   .probe { display: grid; gap: 4px; margin-top: 10px; padding: 8px 10px; border-radius: var(--radius-sm); background: var(--surface-2); }
