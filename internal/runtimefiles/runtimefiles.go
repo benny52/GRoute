@@ -74,6 +74,22 @@ func FromDeps(b []byte) ([]File, error) {
 	return out, nil
 }
 
+// WintunFromDeps loads the independent TUN runtime only when requested.
+func WintunFromDeps(b []byte) ([]File, error) {
+	var d struct {
+		Wintun archive `json:"wintun"`
+	}
+	if err := json.Unmarshal(b, &d); err != nil {
+		return nil, err
+	}
+	const member = "wintun/bin/amd64/wintun.dll"
+	a := d.Wintun
+	if len(a.Files[member]) != 64 || len(a.SHA256) != 64 {
+		return nil, errors.New("deps.json: no pinned Wintun")
+	}
+	return []File{{Name: "wintun.dll", Member: member, SHA256: a.Files[member], URL: a.URL, ArchiveSHA256: a.SHA256}}, nil
+}
+
 // ZapretDir is the folder of zapret2's files among the staged copies.
 const ZapretDir = "zapret"
 

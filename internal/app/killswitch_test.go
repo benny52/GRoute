@@ -546,13 +546,14 @@ func (k *engagedErrKS) Engaged() (bool, error) {
 }
 
 // Whether the block is there is unknown (another HyRoute owns it): the
-// status says so while the kill switch is on.
+// status says so even when this copy's settings have protection off:
+// a previous copy may have left machine-wide filters behind.
 func TestKillSwitchStateUnknown(t *testing.T) {
 	c, _ := newCtl(t)
 	c.KillSwitch = &engagedErrKS{}
 	c.InitKillSwitch()
-	if st := c.Status(); st.KillSwitchError != "" {
-		t.Fatalf("kill switch off: %q", st.KillSwitchError)
+	if st := c.Status(); !strings.Contains(st.KillSwitchError, "занят") || st.KillSwitch != "" {
+		t.Fatalf("unknown state must be visible without claiming a block: %+v", st)
 	}
 	setKillSwitch(t, c, true)
 	c.InitKillSwitch()

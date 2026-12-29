@@ -38,14 +38,12 @@ func (c *Controller) InitKillSwitch() {
 	on, err := c.KillSwitch.Engaged()
 	if err != nil {
 		c.Log.Error("kill switch state unknown", "err", err)
-		// Another HyRoute (another Windows user's) owns an installed
-		// block: the internet may be closed for this user too, whatever
-		// the setting. Otherwise it matters only with the kill switch on.
-		if set, known := c.killSwitchSetting(); on || set || !known {
-			c.ksMu.Lock()
-			c.ks.err = err.Error()
-			c.ksMu.Unlock()
-		}
+		// The filters are machine-wide: this copy's disabled setting
+		// cannot prove that another copy left no block. Report the failed
+		// query without claiming that the internet is blocked.
+		c.ksMu.Lock()
+		c.ks.err = "Не удалось проверить состояние защиты: " + err.Error()
+		c.ksMu.Unlock()
 		return
 	}
 	if on {

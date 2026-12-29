@@ -153,6 +153,10 @@ func (c *Controller) planRemovalLocked(p *assignmentPlan) error {
 		}
 		if req.Operation == "deleteServer" {
 			previous := c.membersLocked(g)
+			if slices.Contains(g.Excluded, req.Source) {
+				g.Excluded = slices.DeleteFunc(g.Excluded, func(id string) bool { return id == req.Source })
+				p.write("groups.json")
+			}
 			if !slices.Contains(previous, req.Source) && !slices.Contains(before, req.Source) {
 				continue
 			}
@@ -175,6 +179,7 @@ func (c *Controller) planRemovalLocked(p *assignmentPlan) error {
 		previous := c.membersLocked(&c.groupsFile.Groups[i])
 		g.Members = slices.DeleteFunc(g.Members, func(id string) bool { return p.removed[id] && !keep[id] })
 		if follows {
+			g.Excluded = slices.DeleteFunc(g.Excluded, func(id string) bool { return p.removed[id] })
 			g.Subs = slices.DeleteFunc(g.Subs, func(id string) bool { return id == req.SubscriptionID })
 			for _, id := range previous {
 				if !p.removed[id] || !keep[id] || slices.Contains(g.Members, id) {

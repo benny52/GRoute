@@ -1,8 +1,8 @@
-HyRoute third-party notices
+GRoute third-party notices
 ===========================
 
-HyRoute itself is licensed under the MIT License (LICENSE.txt).
-The release package also contains, or HyRoute is built with, the software
+GRoute and its upstream project HyRoute are licensed under the MIT License (LICENSE.txt).
+The release package also contains, or GRoute is built with, the software
 below. Each keeps its own license.
 
 hysteria.exe - Hysteria 2 (https://github.com/apernet/hysteria)
@@ -12,7 +12,10 @@ xray.exe - Xray-core (https://github.com/XTLS/Xray-core), runs VLESS servers
   License: MPL-2.0. Unmodified official release binary; the source code is
   available at the URL above.
 
-AmneziaWG userspace engine (https://github.com/amnezia-vpn/amneziawg-go), compiled into GRoute.exe, and WireGuard's Go Wintun bindings: MIT.
+wintun.dll - Wintun (https://www.wintun.net/), official Windows amd64 binary.
+  The distribution license is reproduced in WINTUN-LICENSE.txt.
+
+AmneziaWG userspace engine (https://github.com/amnezia-vpn/amneziawg-go), compiled into groute-awg.exe, and WireGuard's Go Wintun bindings: MIT.
 GVisor (https://gvisor.dev), Copyright The gVisor Authors, and google/btree (https://github.com/google/btree), Copyright Google Inc.: Apache License 2.0.
 Their license texts follow below.
 

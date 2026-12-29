@@ -9,6 +9,7 @@
   import DNSSettings from './DNSSettings.svelte'; // dns
   import CLISettings from './CLISettings.svelte'; // cli
   import BrowserExtension from './BrowserExtension.svelte'; // browser
+  import RestartAsAdmin from './RestartAsAdmin.svelte';
 
   let {
     updates,
@@ -244,16 +245,11 @@
     </div>
   </section>
 
-  {#if ui.expert}
-    <Backup />
-  {:else}
-    <Backup undoOnly />
-  {/if}
+  <Backup />
 
   <section class="card">
-    <h2><Icon name="download" size={17} /> {ui.portable ? 'Обновления ядер' : 'Обновления'}</h2>
+    <h2><Icon name="download" size={17} /> Обновления</h2>
     {#if updates}
-      {#if !ui.portable}
         <div class="kv">
           <span class="muted">GRoute</span>
           <span>
@@ -269,23 +265,18 @@
           </span>
           {#if updates.appError}<span></span><span class="err">{hide(updates.appError)}</span>{/if}
         </div>
-      {/if}
       <CoreUpdates {updates} {onupdates} installHysteria={installCore} hysteriaInstalling={coreInstalling}
         needsAdmin={info ? !!info.canRestartAsAdmin : undefined} online={!offline} />
-      {#if !ui.portable}
         <div class="opts">
           <label class="check"><input type="radio" name="upd" value="auto" checked={updateMode === 'auto'} disabled={!prefsLoaded} onchange={(e) => settle(e, () => savePrefs({ updateCheck: 'auto' }), () => updateMode)} /> Проверять автоматически</label>
           <span class="muted">При запуске и раз в 12 часов. Устанавливается только после вашего подтверждения.</span>
           <label class="check"><input type="radio" name="upd" value="manual" checked={updateMode === 'manual'} disabled={!prefsLoaded} onchange={(e) => settle(e, () => savePrefs({ updateCheck: 'manual' }), () => updateMode)} /> Только вручную</label>
           <span class="muted">По кнопке «Проверить обновления».</span>
-          <label for="chan">Канал</label>
-          <select id="chan" disabled title="Канал Beta появится позже"><option>Stable</option></select>
         </div>
         <p class="muted small">
-          Обновления берутся из GitHub Releases ({updates.repo || 'не задан'}; ядро — apernet/hysteria) и проверяются по SHA256.
-          GRoute устанавливает новую версию отдельной программой после выхода и возвращает прежнюю, если новая не запустилась.
+          {#if ui.portable}Обновления GRoute берутся из стабильных выпусков benny52/GRoute для ветки main.{:else}Источник выпусков клиента — {updates.repo || 'не задан'}.{/if}
+          Перед установкой GRoute проверяет SHA-256 архива.
         </p>
-      {/if}
     {/if}
   </section>
 
@@ -344,11 +335,25 @@
 
   {#if ui.expert && !ui.portable}<CLISettings />{/if}
 
-  {#if routing && !ui.portable}
+  {#if routing}
+    {#if !ui.mac && ui.expert}
+      <section class="card">
+        <h2><Icon name="globe" size={17} /> Виртуальный адаптер TUN</h2>
+        <label>MTU, байт
+          <input type="number" min="1280" max="65535" step="1" value={routing.tunMTU || 1500}
+            onchange={(e) => { if (e.currentTarget.reportValidity()) saveRouting({ tunMTU: e.currentTarget.valueAsNumber || 0 }); }} />
+        </label>
+        <p class="muted small">По умолчанию 1500. Размер пакета применяется при подключении в режиме TUN.</p>
+      </section>
+    {/if}
     <section class="card">
-      <h2><Icon name="shield" size={17} /> Kill switch</h2>
-      <label class="check"><input type="checkbox" checked={routing.killSwitch ?? false} onchange={(e) => settle(e, (el) => saveRouting({ killSwitch: el.checked }), () => routing?.killSwitch ?? false)} />
+      <h2><Icon name="shield" size={17} /> Kill Switch — защита при сбое</h2>
+      <label class="check"><input type="checkbox" checked={routing.killSwitch ?? false} disabled={!info || info.canRestartAsAdmin} onchange={(e) => settle(e, (el) => saveRouting({ killSwitch: el.checked }), () => routing?.killSwitch ?? false)} />
         Закрывать интернет, если GRoute перестал работать</label>
+      {#if info?.canRestartAsAdmin}
+        <p class="muted small">Для включения защиты и открытия интернета после сбоя нужны права администратора. После перезапуска включите эту настройку и подключите VPN.</p>
+        <RestartAsAdmin />
+      {/if}
       {#if ui.mac}
       <p class="muted small">
         Если служба GRoute остановится во время подключения (сбой, её завершили) или откажет перехват, трафик не пойдёт напрямую: macOS
@@ -364,13 +369,13 @@
         Блокировку снимают кнопки «Отключить» и «Открыть интернет», выключение этой настройки и перезагрузка Windows, а завершение работы и
         выход из Windows — если GRoute в этот момент запущен. Если он уже закрыт, при быстром запуске Windows блокировка переживёт выключение. Правило сети «Отключить» снимает блокировку так же, как кнопка «Отключить».
         Во время блокировки работают локальная сеть, DNS-запросы Windows (и зашифрованный DNS к DNS-серверам адаптеров на момент подключения),
-        сам GRoute и Hysteria.
+        сам GRoute и ядра Hysteria, Xray и AmneziaWG.
       </p>
       {/if}
       {#if routing.killSwitch && info && !info.protectedLocation}
         <div class="note warn small">
-          HyRoute не в Program Files или его папку могут менять программы без прав администратора, поэтому после выключения компьютера он сам не
-          покажет оставшуюся блокировку: интернета не будет, пока вы не запустите GRoute. Что сделать, написано на главной.
+          Эта копия GRoute не установлена в защищённую папку Program Files. После сбоя запустите её вручную от имени администратора и нажмите «Подключиться» или «Открыть интернет».
+          После установки GRoute проверит оставшуюся блокировку при входе в Windows автоматически.
         </div>
       {/if}
       {#if status?.killSwitch === 'armed'}
@@ -378,10 +383,10 @@
       {:else if status?.killSwitch === 'blocking'}
         <div class="note warn row">
           <span class="grow">Интернет сейчас закрыт kill switch.</span>
-          <button onclick={() => run(() => api.ReleaseKillSwitch(), 'Интернет открыт')}>Открыть интернет</button>
+          <button disabled={!info || info.canRestartAsAdmin} onclick={() => run(() => api.ReleaseKillSwitch(), 'Интернет открыт')}>Открыть интернет</button>
         </div>
-      {:else if routing.killSwitch && !offline}
-        <p class="muted small">Включится при следующем подключении.</p>
+      {:else if routing.killSwitch && !status?.killSwitchError}
+        <p class="muted small">Защита выбрана. Включится после подключения VPN с правами администратора.</p>
       {/if}
       {#if status?.killSwitchError}<div class="note error">Kill switch: {hide(status.killSwitchError)}</div>{/if}
     </section>
@@ -453,7 +458,7 @@
   {#if info}
     {#if info.missing.length}
       <div class="note error">
-        Нет файлов: {info.missing.join(', ')}. GRoute скачает их при следующем запуске (нужен интернет) или возьмёт из полного архива GRoute.
+        Отсутствуют файлы: {info.missing.join(', ')}. Восстановите их из полного архива вашей версии GRoute.
       </div>
     {/if}
 

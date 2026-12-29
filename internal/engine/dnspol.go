@@ -294,6 +294,11 @@ func (c *Core) dnsJudge(j *udpQuery) bool {
 			return c.dnsPassUDP(j) // HyRoute's and its Hysteria's own DNS
 		}
 	}
+	if c.tunUnknownOwner(j.pid, j.known, j.proc) {
+		c.DNSFailed.Add(1)
+		c.answerUDP(j.p, j.addr, dnsproxy.Synth(j.q, dnsmessage.RCodeServerFailure))
+		return true
+	}
 	d := c.classify(j.pol, j.dest, j.q, c.requester(j.pid, j.known, j.proc))
 	switch d.Kind {
 	case dnspolicy.Answer:
@@ -523,7 +528,11 @@ func (c *Core) dnsTCP(p *packet.Packet, addr *divert.Address, key nat.FlowKey, p
 		}
 	}
 	if c.excluded(key.Dst.Addr()) {
-		c.Inject(p.Buf, addr)
+		if c.Opt.WindowsTUN {
+			c.reflectExcluded(p, addr, key, time.Now())
+		} else {
+			c.Inject(p.Buf, addr)
+		}
 		return true
 	}
 	return false

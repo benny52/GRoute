@@ -5,7 +5,10 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"path/filepath"
+	"strconv"
 	"testing"
+	"time"
 
 	"golang.org/x/sys/windows"
 
@@ -14,6 +17,82 @@ import (
 	"github.com/lardan099/hyroute/internal/session"
 	"github.com/lardan099/hyroute/internal/store"
 )
+
+func TestResumeConfirmedClientUpdateOnce(t *testing.T) {
+	g := &GUI{resumeUpdate: "v0.1.9"}
+	if g.ResumeAppUpdate() != "v0.1.9" || g.ResumeAppUpdate() != "" {
+		t.Fatal("confirmed update was lost or replayed")
+	}
+}
+
+func TestPruneClientUpdates(t *testing.T) {
+	root := t.TempDir()
+	path := func(v string) string { return filepath.Join(root, "updates", v) }
+	for _, v := range []string{"0.1.7", "0.1.8", "0.1.9", "0.1.10", "notes"} {
+		if err := os.MkdirAll(filepath.Join(path(v), "files"), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if v == "0.1.7" {
+			continue
+		}
+		manifest := fmt.Sprintf(`{"version":%q,"files":{"GRoute.exe":"hash","groute-updater.exe":"hash"}}`, v)
+		if err := os.WriteFile(filepath.Join(path(v), "files", "manifest.json"), []byte(manifest), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(path("0.1.8"), "мой файл"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	pruneClientUpdates(root, "0.1.9", false)
+	if _, err := os.Stat(path("0.1.9")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("managed stage retained: %v", err)
+	}
+	for _, v := range []string{"0.1.7", "0.1.8", "0.1.10", "notes"} {
+		if _, err := os.Stat(path(v)); err != nil {
+			t.Fatalf("removed %s: %v", v, err)
+		}
+	}
+}
+
+func TestClientUpdateParentHandle(t *testing.T) {
+	if out := os.Getenv("GROUTE_TEST_UPDATE_HANDLE"); out != "" {
+		// Only the spawned child receives the real, inherited wait handle.
+		raw, err := strconv.ParseUint(os.Args[len(os.Args)-1], 10, 64)
+		if err != nil {
+			t.Fatal(err)
+		}
+		h := windows.Handle(raw)
+		defer windows.CloseHandle(h)
+		result, err := windows.WaitForSingleObject(h, 0)
+		if err != nil || result != uint32(windows.WAIT_TIMEOUT) {
+			t.Fatalf("invalid parent handle: %d %v", result, err)
+		}
+		if err := os.WriteFile(out, []byte("ok"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := filepath.Join(t.TempDir(), "status")
+	t.Setenv("GROUTE_TEST_UPDATE_HANDLE", out)
+	old := portableBuild
+	portableBuild = "true"
+	t.Cleanup(func() { portableBuild = old })
+	if err := startUpdateHelper(exe, []string{"-test.run=^TestClientUpdateParentHandle$", "--"}, false); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		if b, err := os.ReadFile(out); err == nil && string(b) == "ok" {
+			return
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	t.Fatal("helper did not receive parent handle")
+}
 
 // testSession is a running session with no tunnels: NopSession plus a
 // registry of connections.

@@ -52,6 +52,8 @@ func noteRejected(t Tunnel) {
 }
 
 type Options struct {
+	WindowsTUN bool // Windows: capture via the dedicated Wintun adapter
+	TUNMTU     int  // Windows TUN MTU, zero uses 1500
 	// Windows portable clients leave another application's WinDivert service alone.
 	PreserveForeignDriver bool
 	RelayPort             uint16
@@ -683,6 +685,20 @@ func (c *Core) udpRoute(p *packet.Packet, addr *divert.Address) {
 		uf.last = now
 	}
 	c.mu.Unlock()
+	// Wintun has no socket-close events. A different program can reuse the
+	// same UDP port and remote before the old decision expires.
+	if uf != nil && c.Opt.WindowsTUN && c.OwnerFallback != nil {
+		pid, known := c.OwnerFallback(packet.ProtoUDP, key.Src, key.Dst)
+		if !known || pid != uf.rec.PID {
+			c.mu.Lock()
+			if c.udp[key] == uf {
+				delete(c.udp, key)
+			}
+			c.mu.Unlock()
+			c.Flows.Close(uf.rec, now)
+			uf = nil
+		}
+	}
 	if uf == nil {
 		if c.excluded(p.DstIP()) {
 			c.injectDirect(p, addr)
@@ -916,7 +932,8 @@ func (c *Core) decide(p *packet.Packet, addr *divert.Address, proto uint8, key n
 	}
 	sub := rules.Subject{BitTorrent: bitTorrent, Proc: proc, Proto: proto, Dst: key.Dst}
 	set := c.Rules.Load()
-	if proto == packet.ProtoTCP && key.Dst.Port() == 53 && c.dnsTCP(p, addr, key, pid, known, proc, rec) {
+	unknownOwner := c.tunUnknownOwner(pid, known, proc)
+	if !unknownOwner && proto == packet.ProtoTCP && key.Dst.Port() == 53 && c.dnsTCP(p, addr, key, pid, known, proc, rec) {
 		return // dns: a DNS-mode connection (or a private server's, as before)
 	}
 	res, excluded := c.exclusion(pid, known, proc, proto, key.Dst)
@@ -927,7 +944,9 @@ func (c *Core) decide(p *packet.Packet, addr *divert.Address, proto uint8, key n
 	rec.Sites, rec.SitesPartial = flows.CapSites(sites)
 	rec.Nameless = rules.NamelessUDP(set.ExactWeb, c.Opt.BlockQUIC, proto, key.Dst.Port())
 	var pk groups.Pick
-	if excluded == "" && c.dohBlocked(proc, proto, key.Dst, "") { // dns
+	if unknownOwner {
+		res = rules.Result{Action: rules.Block, Rule: "TUN: процесс не определён"}
+	} else if excluded == "" && c.dohBlocked(proc, proto, key.Dst, "") { // dns
 		res = rules.Result{Action: rules.Block, Rule: dnspolicy.RuleBrowserDoH}
 		c.DNSDoH.Add(1)
 	} else if excluded == "" {
@@ -977,6 +996,18 @@ func (c *Core) decide(p *packet.Packet, addr *divert.Address, proto uint8, key n
 	if closed {
 		c.Flows.Close(rec, now)
 	}
+}
+
+// A TUN session has no socket events to disambiguate a missing Windows
+// owner. A protected service with a known PID can still bootstrap DNS.
+func (c *Core) tunUnknownOwner(pid uint32, known bool, proc *procinfo.Info) bool {
+	if !c.Opt.WindowsTUN {
+		return false
+	}
+	if !known || pid == 0 {
+		return true
+	}
+	return pid != c.SelfPID && pid != c.DnscachePID.Load() && (proc == nil || proc.Path == "")
 }
 
 // exclusion is the mandatory exclusion (docs/architecture/interception.md) that a flow of a

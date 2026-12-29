@@ -468,7 +468,7 @@ func (e *Engine) DialDirect(ctx context.Context, _ netip.Addr, dst netip.AddrPor
 	return c, err
 }
 
-func (e *Engine) listenUDP(v6 bool) (*net.UDPConn, error) {
+func (e *Engine) listenUDP(v6 bool, _ uint32) (*net.UDPConn, error) {
 	ctl, err := e.bindControl(v6)
 	if err != nil {
 		return nil, err

@@ -282,6 +282,7 @@ type planCtx struct {
 	full     map[string]hysteria.Profile // the backup's servers by their ID in the file
 	removed  []removedServer             // current servers the restore drops (kept if still referenced)
 	cands    []removedServer             // add mode: subscription servers of the file not matched, kept only if referenced
+	submap   map[string]string           // backup subscription ID → result subscription ID
 	dangling []danglingRef
 	shortN   int
 	used     map[string]bool // IDs taken in the result
@@ -308,7 +309,7 @@ func planRestore(cur cfgState, p *backup.Payload, ch BackupChoice, env planEnv) 
 	d := decodeSections(p)
 	pl := &restorePlan{redact: map[string][]string{}}
 	x := &planCtx{pl: pl, cur: cur, p: p, d: d, ch: map[string]string{}, env: env, tmap: map[string]string{},
-		full: map[string]hysteria.Profile{}, used: map[string]bool{}, rsmap: map[string]string{}}
+		full: map[string]hysteria.Profile{}, used: map[string]bool{}, rsmap: map[string]string{}, submap: map[string]string{}}
 	for k, m := range ch.Sections {
 		x.ch[k] = m
 	}
@@ -368,7 +369,7 @@ func (x *planCtx) selection() string {
 	for key, mode := range x.ch {
 		def := sectionByKey(key)
 		if def == nil {
-			return fmt.Sprintf("Раздел «%s» этой версией HyRoute не восстанавливается", key)
+			return fmt.Sprintf("Раздел «%s» этой версией GRoute не восстанавливается", key)
 		}
 		if _, ok := x.p.Sections[key]; !ok {
 			return fmt.Sprintf("Раздела «%s» в копии нет", def.title)
@@ -671,6 +672,7 @@ func (x *planCtx) planSubs() {
 				keptIDs[ns.ID] = true
 			}
 			next.Subs = append(next.Subs, ns)
+			x.submap[b.ID] = ns.ID
 			old := oldServers[src]
 			if !keptIDs[ns.ID] {
 				old = nil
@@ -732,6 +734,7 @@ func (x *planCtx) planSubs() {
 	for _, b := range x.d.subs {
 		if c, ok := curByURL[b.URL]; ok && b.URL != "" {
 			have = append(have, c.Name)
+			x.submap[b.ID] = c.ID
 			src := "sub:" + c.ID
 			var pool []hysteria.Profile
 			for _, s := range next.Profiles.List {
@@ -762,6 +765,7 @@ func (x *planCtx) planSubs() {
 			continue
 		}
 		next.Subs = append(next.Subs, ns)
+		x.submap[b.ID] = ns.ID
 		src := "sub:" + ns.ID
 		for _, s := range b.Servers {
 			s.Source = src
@@ -1031,7 +1035,29 @@ func (x *planCtx) planGroups() {
 			names[strings.ToLower(name)] = true
 		}
 	}
-	f.Remap(func(m string) string { return x.resolveMember(m) }, func(id string) string { return gmap[id] })
+	f.Remap(x.resolveMember, func(id string) string { return gmap[id] })
+	for i := range f.Groups {
+		g := &f.Groups[i]
+		var subs []string
+		for _, id := range g.Subs {
+			if mapped := x.submap[id]; mapped != "" {
+				id = mapped
+			}
+			if !slices.Contains(subs, id) {
+				subs = append(subs, id)
+			}
+		}
+		g.Subs = subs
+		seen := map[string]bool{}
+		var excluded []string
+		for _, id := range g.Excluded {
+			if mapped := x.resolveMember(id); mapped != "" && !groups.IsGroupID(mapped) && !seen[mapped] {
+				excluded = append(excluded, mapped)
+				seen[mapped] = true
+			}
+		}
+		g.Excluded = excluded
+	}
 	if x.replace("groups") {
 		old := next.Groups
 		next.Groups = f
@@ -1520,7 +1546,8 @@ func (x *planCtx) finishGroups() {
 	f.Prune(exists)
 	if x.chosen("groups") || x.replace("servers") || x.replace("subscriptions") {
 		for _, g := range f.Groups {
-			if len(g.Members) > 0 || before[g.ID] == 0 && !x.chosen("groups") {
+			if len(g.Members) > 0 || before[g.ID] == 0 && !x.chosen("groups") ||
+				slices.ContainsFunc(next.Profiles.List, func(p hysteria.Profile) bool { return g.IncludesSubscriptionServer(p.ID, p.Source) }) {
 				continue
 			}
 			if len(refs[g.ID]) > 0 {
@@ -1620,7 +1647,7 @@ func (x *planCtx) planSettings() {
 		if e := x.d.settings.Engine; e != nil {
 			var st settings.Settings
 			if err := overlay(next.Settings, ruleKeys, e, ruleKeys, &st); err != nil {
-				pl.err = "Настройки не читаются этой версией HyRoute: " + err.Error()
+				pl.err = "Настройки не читаются этой версией GRoute: " + err.Error()
 				return
 			}
 			st.Config = next.Settings.Config
@@ -1630,7 +1657,7 @@ func (x *planCtx) planSettings() {
 			var np store.Prefs
 			keep := append(slices.Clone(geoKeys), prefsNever...)
 			if err := overlay(next.Prefs, keep, p, keep, &np); err != nil {
-				pl.err = "Настройки не читаются этой версией HyRoute: " + err.Error()
+				pl.err = "Настройки не читаются этой версией GRoute: " + err.Error()
 				return
 			}
 			next.Prefs = np
@@ -1659,7 +1686,7 @@ func (x *planCtx) planSettings() {
 		maps.Copy(all, g)
 		b, _ := json.Marshal(all)
 		if err := strictDecode(b, &np); err != nil {
-			pl.err = "Базы правил не читаются этой версией HyRoute: " + err.Error()
+			pl.err = "Базы правил не читаются этой версией GRoute: " + err.Error()
 			return
 		}
 		next.Prefs = np
@@ -1727,10 +1754,12 @@ func settingChanges(a, b settings.Settings, pa, pb store.Prefs) []settingChange 
 		}
 		return ""
 	}
-	add("killSwitch", onOff(a.KillSwitchOn()), onOff(b.KillSwitchOn()), weak(a.KillSwitchOn(), b.KillSwitchOn(), "Kill switch выключится: если HyRoute упадёт, трафик пойдёт напрямую"))
+	add("killSwitch", onOff(a.KillSwitchOn()), onOff(b.KillSwitchOn()), weak(a.KillSwitchOn(), b.KillSwitchOn(), "Kill switch выключится: если GRoute упадёт, трафик пойдёт напрямую"))
 	add("blockQUIC", yesNo(a.QUICBlocked()), yesNo(b.QUICBlocked()), weak(a.QUICBlocked(), b.QUICBlocked(), "Блокировать QUIC с неизвестным сайтом выключится: такие соединения пойдут по «Всё остальное»"))
 	add("blockIPv6Tunnel", yesNo(a.IPv6TunnelBlocked()), yesNo(b.IPv6TunnelBlocked()), weak(a.IPv6TunnelBlocked(), b.IPv6TunnelBlocked(), "Не пускать IPv6 в VPN выключится: IPv6-соединения программ пойдут в VPN"))
 	add("preferRemoteDNS", yesNo(a.RemoteDNS()), yesNo(b.RemoteDNS()), weak(a.RemoteDNS(), b.RemoteDNS(), "Узнавать адрес сайта на сервере выключится: адреса сайтов будет узнавать ваш провайдер"))
+	add("windowsTUN", onOff(a.TUNEnabled()), onOff(b.TUNEnabled()), "")
+	add("tunMTU", fmt.Sprint(a.EffectiveTUNMTU()), fmt.Sprint(b.EffectiveTUNMTU()), "")
 	add("exactWebDomains", yesNo(a.ExactWeb()), yesNo(b.ExactWeb()), "")
 	add("sniffTimeoutMs", fmt.Sprint(a.SniffTimeout().Milliseconds()), fmt.Sprint(b.SniffTimeout().Milliseconds()), "")
 	add("logsToDisk", yesNo(pa.ToDisk()), yesNo(pb.ToDisk()), "")
@@ -1751,7 +1780,7 @@ func settingChanges(a, b settings.Settings, pa, pb store.Prefs) []settingChange 
 	}
 	w := ""
 	if pb.UpdateChannel == "beta" && pa.UpdateChannel != "beta" {
-		w = "Канал обновлений: beta — HyRoute будет предлагать предварительные версии"
+		w = "Канал обновлений: beta — GRoute будет предлагать предварительные версии"
 	}
 	add("updateChannel", channel(pa.UpdateChannel), channel(pb.UpdateChannel), w)
 	add("autoConnect", yesNo(pa.AutoConnect), yesNo(pb.AutoConnect), "")
@@ -1792,13 +1821,13 @@ func (x *planCtx) planAppearance() {
 	a := *x.d.appearance
 	if !slices.Contains(themes, a.Theme) {
 		if a.Theme != "" {
-			x.pl.warn(msg("appearance").t("Тема из копии не поддерживается этой версией HyRoute — оставлена ваша"))
+			x.pl.warn(msg("appearance").t("Тема из копии не поддерживается этой версией GRoute — оставлена ваша"))
 		}
 		a.Theme = ""
 	}
 	if !slices.Contains(accents, a.Accent) {
 		if a.Accent != "" {
-			x.pl.warn(msg("appearance").t("Цвет акцента из копии не поддерживается этой версией HyRoute — оставлен ваш"))
+			x.pl.warn(msg("appearance").t("Цвет акцента из копии не поддерживается этой версией GRoute — оставлен ваш"))
 		}
 		a.Accent = ""
 	}
@@ -1852,13 +1881,13 @@ func (x *planCtx) finalCheck() {
 			if x.chosen("settings") && !x.chosen("rules") {
 				sec = "Настройки"
 			}
-			pl.err = sec + " не читаются этой версией HyRoute: " + err.Error()
+			pl.err = sec + " не читаются этой версией GRoute: " + err.Error()
 			return
 		}
 	}
 	if rs := pl.rules.rulesets; rs != nil {
 		if err := rs.Validate(); err != nil {
-			pl.err = "Профили правил не читаются этой версией HyRoute: " + err.Error()
+			pl.err = "Профили правил не читаются этой версией GRoute: " + err.Error()
 			return
 		}
 		for _, e := range rs.List {
@@ -1866,7 +1895,7 @@ func (x *planCtx) finalCheck() {
 				continue
 			}
 			if err := rules.Check(e.Config); err != nil {
-				pl.err = fmt.Sprintf("Профиль правил «%s» не читается этой версией HyRoute: %v", e.Name, err)
+				pl.err = fmt.Sprintf("Профиль правил «%s» не читается этой версией GRoute: %v", e.Name, err)
 				return
 			}
 		}
@@ -2174,10 +2203,10 @@ func (x *planCtx) planNetworks() {
 		}
 		b := msg("networks").t("Сеть «").s(r.Name).t("» (")
 		netConds(b, r.Match)
-		pl.warn(b.t("): при подключении к ней HyRoute отключится и kill switch снимет блокировку — трафик пойдёт напрямую"))
+		pl.warn(b.t("): при подключении к ней GRoute отключится и kill switch снимет блокировку — трафик пойдёт напрямую"))
 	}
 	if res.Unknown.Connect == netmode.Disconnect && (turnsOn || cur.Unknown.Connect != netmode.Disconnect) {
-		pl.warn(msg("networks").t("В неизвестной сети HyRoute отключится и kill switch снимет блокировку — трафик пойдёт напрямую"))
+		pl.warn(msg("networks").t("В неизвестной сети GRoute отключится и kill switch снимет блокировку — трафик пойдёт напрямую"))
 	}
 }
 

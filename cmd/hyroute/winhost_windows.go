@@ -208,7 +208,7 @@ func (h *winHost) answer(method string, args []json.RawMessage) (any, error) {
 	if !strings.HasPrefix(method, "window.") {
 		if isPortableBuild() {
 			switch method {
-			case "SetAutostart", "SetCLIMode", "ReleaseKillSwitch", "RemoveFirewallRule",
+			case "SetAutostart", "SetCLIMode", "RemoveFirewallRule",
 				"DeleteStaleDriverService", "OpenServerPanel", "ApplyAppUpdate":
 				return nil, errors.New("Эта функция недоступна в портативной сборке GRoute")
 			}

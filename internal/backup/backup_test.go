@@ -76,6 +76,27 @@ func TestRoundTripPlain(t *testing.T) {
 	}
 }
 
+func TestGRouteExportsAndReads018(t *testing.T) {
+	b, err := Encode(sample(false), "")
+	if err != nil || !bytes.Contains(b, []byte(`"format": "groute-backup"`)) || Ext != ".groute-backup" {
+		t.Fatal("unexpected export format", err)
+	}
+	// Produced by GRoute 0.1.8 using artificial data, before the format rename.
+	old := []byte(`{"format":"hyroute-backup","version":1,"encrypted":true,"kdf":{"name":"argon2id","salt":"K/Mhdkyl3ZjS/tmxPpyBGA==","time":3,"memoryKiB":65536,"threads":4},"cipher":"aes-256-gcm","nonce":"JaKEgh5Vb+CxTbfo","data":"RTY+w+LjOrl3VmHCSE+qqpTJ8qN/8rdwaNQDaKi7gxfv2+ooWuqagaAjcgvyJEY/Y6oc/n1BqZw81boeZqTJTs+yoA1amcjJsFDm+EHSGek8A4HvD6HZkBh93xtAtlUJ/50UNP4Yr9PVkj3/MIh2JG3S0hcXDmVoh84dOsXyRdEWVdKhakk7"}`)
+	f, err := Parse(old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := f.Open("test-password")
+	if err != nil || string(p.Sections["demo"]) != `{"test":1}` {
+		t.Fatal("cannot read old copy", err)
+	}
+	f.Format = Format
+	if _, err := f.Open("test-password"); !errors.Is(err, ErrPassword) {
+		t.Fatal("renamed header accepted")
+	}
+}
+
 func TestWrongPassword(t *testing.T) {
 	b, _ := Encode(sample(true), "password1")
 	f, err := Parse(b)
@@ -272,7 +293,7 @@ func TestPayloadUnknownTopLevel(t *testing.T) {
 // legacyEncode writes a file the way HyRoute 1.2.0 did.
 func legacyEncode(t *testing.T, kind, password string, payload []byte) []byte {
 	t.Helper()
-	f := legacyFile{Format: Format, Version: 1, Kind: kind, Created: time.Now().UTC(), App: "1.2.0"}
+	f := legacyFile{Format: priorFormat, Version: 1, Kind: kind, Created: time.Now().UTC(), App: "1.2.0"}
 	if password == "" {
 		f.Data = payload
 	} else {

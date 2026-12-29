@@ -1,6 +1,7 @@
 package app
 
 import (
+	"errors"
 	"log/slog"
 	"strings"
 	"sync/atomic"
@@ -245,6 +246,45 @@ func TestSettingsApplyLiveAndFlagReconnect(t *testing.T) {
 	}
 	if got := c.Settings(); len(got.Rules) != 1 {
 		t.Fatal("invalid save must not replace settings")
+	}
+}
+
+func TestWindowsTUNChangesCaptureWithoutChangingRoutes(t *testing.T) {
+	c, runs := newCtl(t)
+	defer c.Disconnect()
+	if err := c.SetWindowsTUN(true); err != nil {
+		t.Fatal(err)
+	}
+	st := c.Settings()
+	if !st.TUNEnabled() || len(*runs) != 0 {
+		t.Fatal("changing mode while disconnected started a session")
+	}
+	stored, _, err := c.Store.LoadSettings()
+	if err != nil || !stored.TUNEnabled() {
+		t.Fatal("mode not saved", err)
+	}
+	if err := c.Connect(); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.SetWindowsTUN(false); err != nil {
+		t.Fatal(err)
+	}
+	if len(*runs) != 2 || !(*runs)[0].stopped || (*runs)[1].cfg.Settings.TUNEnabled() {
+		t.Fatal("active profile not reconnected in original mode")
+	}
+	start := c.Start
+	c.Start = func(cfg session.Config) (Session, error) {
+		if cfg.Settings.TUNEnabled() {
+			return nil, errors.New("тестовый конфликт адаптера")
+		}
+		return start(cfg)
+	}
+	if err := c.SetWindowsTUN(true); err == nil || !strings.Contains(err.Error(), "конфликт") {
+		t.Fatal("missing failure", err)
+	}
+	stored, _, err = c.Store.LoadSettings()
+	if err != nil || stored.TUNEnabled() || len(*runs) != 3 || c.Status().State != "connected" {
+		t.Fatal("failed switch did not restore previous connection", err)
 	}
 }
 

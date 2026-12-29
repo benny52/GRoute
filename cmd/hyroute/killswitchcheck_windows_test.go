@@ -2,9 +2,76 @@ package main
 
 import (
 	"errors"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/lardan099/hyroute/internal/core"
 )
+
+func TestGRouteKillSwitchCheckRequiresProtectedInstallation(t *testing.T) {
+	for _, tc := range []struct {
+		name                                   string
+		groute, installed, elevated, protected bool
+		want                                   bool
+	}{
+		{"portable outside Program Files", true, false, true, false, false},
+		{"portable in another protected folder", true, false, true, true, false},
+		{"installed ordinary launch", true, true, false, true, false},
+		{"installed folder became writable", true, true, true, false, false},
+		{"installed and protected", true, true, true, true, true},
+		{"original application", false, false, true, true, true},
+	} {
+		if got := killSwitchCheckAllowed(tc.groute, tc.installed, tc.elevated, tc.protected); got != tc.want {
+			t.Errorf("%s: %v", tc.name, got)
+		}
+	}
+}
+
+func TestKillSwitchIncludesAllCores(t *testing.T) {
+	dir := t.TempDir()
+	var managers []*core.Manager
+	for _, exe := range []string{"hysteria.exe", "xray.exe", "groute-awg.exe"} {
+		managers = append(managers, &core.Manager{Dir: filepath.Join(dir, exe+"-updates"), Bundled: filepath.Join(dir, exe)})
+	}
+	paths := killSwitchApps(filepath.Join(dir, "GRoute.exe"), managers...)
+	for _, exe := range []string{"GRoute.exe", "hysteria.exe", "xray.exe", "groute-awg.exe"} {
+		if !slices.Contains(paths, filepath.Join(dir, exe)) {
+			t.Errorf("%s cannot reconnect while the block is active", exe)
+		}
+	}
+	if paths := killSwitchApps("HyRoute.exe", nil); !slices.Equal(paths, []string{"HyRoute.exe"}) {
+		t.Fatal(paths)
+	}
+}
+
+type windowKillSwitch struct{ blocked bool }
+
+func (k *windowKillSwitch) Arm(uint16) error       { k.blocked = true; return nil }
+func (k *windowKillSwitch) Close() error           { return nil }
+func (k *windowKillSwitch) Release() error         { k.blocked = false; return nil }
+func (k *windowKillSwitch) Engaged() (bool, error) { return k.blocked, nil }
+
+func TestPortableWindowCanReleaseKillSwitch(t *testing.T) {
+	old := portableBuild
+	portableBuild = "true"
+	t.Cleanup(func() { portableBuild = old })
+	g, _ := trayGUI(t)
+	k := &windowKillSwitch{blocked: true}
+	g.ctl.KillSwitch = k
+	g.ctl.InitKillSwitch()
+	if g.ctl.Status().KillSwitch != "blocking" {
+		t.Fatal("previous block not shown")
+	}
+	h := &winHost{g: g}
+	if _, err := h.answer("ReleaseKillSwitch", nil); err != nil {
+		t.Fatal("portable window rejected the recovery action", err)
+	}
+	if k.blocked || g.ctl.Status().KillSwitch != "" {
+		t.Fatal("the user's Open internet action did not release the block")
+	}
+}
 
 // A start by the kill switch check goes on only to show a block left from
 // before (or one it cannot rule out); any other start does not ask.

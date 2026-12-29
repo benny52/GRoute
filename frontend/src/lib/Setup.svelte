@@ -21,14 +21,15 @@
   // Setup reads and writes the same settings as the pages, each save built
   // on a fresh copy (its revision), so it never undoes a change made
   // elsewhere meanwhile.
-  import { ui, hide, hideUserPath, serverLabel, mainTarget, mainText, profileName, setupStep, setSetupStep, finishSetup } from '../state.svelte';
+  import { ui, hide, hideMsg, hidePath, hideUserPath, serverLabel, mainTarget, mainText, profileName, setupStep, setSetupStep, finishSetup } from '../state.svelte';
   import Icon from './Icon.svelte';
   import BrowserPageFallback from './BrowserPageFallback.svelte';
   import RestartAsAdmin from './RestartAsAdmin.svelte';
   import TargetOptions from './TargetOptions.svelte';
   import RouteWizard from './RouteWizard.svelte';
+  import SetupGeo from './SetupGeo.svelte';
 
-  let { onclose, go }: { onclose: () => void; go: (page: string) => void } = $props();
+  let { onclose, go, savedBeforeSetup }: { onclose: () => void; go: (page: string) => void; savedBeforeSetup: boolean } = $props();
 
   const all = [
     { id: 'hello', label: 'Знакомство' },
@@ -36,14 +37,13 @@
     { id: 'server', label: 'Сервер' },
     { id: 'check', label: 'Проверка' },
     { id: 'mode', label: 'Что через VPN' },
-    { id: 'launch', label: 'Запуск' },
+    { id: 'launch', label: 'Запуск и защита' },
     { id: 'done', label: 'Готово' },
   ];
 
   let sys = $state<SystemInfo | null>(null);
   // «Установка» only for a copy outside Program Files.
   const steps = $derived(all.filter((s) => {
-    if (s.id === 'launch') return !ui.portable;
     if (s.id === 'install') return !ui.portable && sys != null && !sys.protectedLocation;
     return true;
   }));
@@ -274,7 +274,7 @@
     error = '';
     try {
       if (auto?.allowed && wantAutostart !== auto.enabled) await api.SetAutostart(wantAutostart);
-      await api.SavePrefs({ ...(await api.Prefs()), autoConnect: wantConnect });
+      if (!ui.portable) await api.SavePrefs({ ...(await api.Prefs()), autoConnect: wantConnect });
       const cur = await api.Settings();
       if ((cur.killSwitch ?? false) !== wantKill) await api.SaveEngineOptions({ ...optionsOf(cur), killSwitch: wantKill });
       if (wantBrowser && ext && !(ext.installed && ext.on)) ext = await api.InstallBrowserExt();
@@ -286,6 +286,8 @@
   }
 
   // ---- done ----
+  let geoReady = $state(false);
+
   async function openBrowser(id: string) {
     if (openingBrowser) return;
     openingBrowser = true;
@@ -371,6 +373,12 @@
     {#if ui.status?.loadError}<div class="note error">Настройки не загружены: {hide(ui.status.loadError)}</div>{/if}
     {#if step === 'hello'}
       <h1>Добро пожаловать!</h1>
+      {#if savedBeforeSetup}
+        <p class="note ok">Копия сохранена: {hidePath(ui.backupPath)}</p>
+        {#if ui.backupWarnings.length}
+          <ul class="note warn">{#each ui.backupWarnings as msg}<li>{hideMsg(msg)}</li>{/each}</ul>
+        {/if}
+      {/if}
       <p class="lead">
         GRoute — VPN, в котором вы сами выбираете, что через него пускать: отдельные сервисы и программы или весь интернет. Всё остальное
         работает напрямую, как без VPN.
@@ -554,26 +562,30 @@
               <span>GRoute будет запускаться сам, когда вы входите в Windows, и тихо ждать в трее — у часов в правом нижнем углу экрана.</span></span
             >
           </label>
-        {:else if auto}
+        {:else if auto && !ui.portable}
           <div class="note warn small">
             Запуск вместе с Windows доступен, только когда GRoute установлен в Program Files (шаг «Установка»). Его можно включить потом в «Настройках».
           </div>
         {/if}
-        <label class="opt">
+        {#if !ui.portable}<label class="opt">
           <input type="checkbox" bind:checked={wantConnect} />
           <span><b>Сразу подключаться после запуска</b>
             <span>Не нужно каждый раз нажимать кнопку: VPN включится сам, как только GRoute запустится.</span></span
           >
-        </label>
+        </label>{/if}
         <label class="opt">
-          <input type="checkbox" bind:checked={wantKill} />
-          <span><b>Kill switch: не пускать интернет мимо VPN</b>
+          <input type="checkbox" bind:checked={wantKill} disabled={!sys || sys.canRestartAsAdmin} />
+          <span><b>Kill Switch — защита при сбое</b>
             <span>
               Если GRoute вдруг закроется или сломается, {ui.mac ? 'macOS' : 'Windows'} закроет интернет, чтобы ничего не ушло без VPN. Интернет вернётся, когда вы снова
-              подключитесь или нажмёте «Открыть интернет». Нужно, если важно, чтобы ни один запрос не прошёл мимо VPN. Не уверены — не включайте.
+              подключитесь или нажмёте «Открыть интернет». Пока GRoute работает, маршруты «Напрямую» действуют как обычно. Защита включается после подключения VPN.
             </span></span
           >
         </label>
+        {#if sys?.canRestartAsAdmin}
+          <p class="muted small">Для включения защиты перезапустите GRoute от имени администратора. После перезапуска вернитесь к этому шагу.</p>
+          <RestartAsAdmin />
+        {/if}
         {#if ext?.host && extBrowsers.length}
           <label class="opt">
             <input type="checkbox" bind:checked={wantBrowser} />
@@ -599,6 +611,9 @@
         </div>
       {/if}
     {:else if step === 'done'}
+      {#if !geoReady}
+        <SetupGeo onready={() => (geoReady = true)} onskip={later} />
+      {:else}
       <h1>Всё готово!</h1>
       <div class="summary">
         <div><span class="muted">Основной сервер</span><b>{mainText() || 'Выберите на главной'}</b></div>
@@ -644,6 +659,7 @@
           </ul>
         </div>
       </div>
+      {/if}
     {/if}
 
     {#if error}<div class="note error">{hide(error)}</div>{/if}
@@ -665,7 +681,7 @@
       <button class="primary big" onclick={next} disabled={checking && !check && !groupCheck}>{checkBad ? 'Всё равно дальше' : 'Дальше'}<Icon name="arrow" size={16} /></button>
     {:else if step === 'launch'}
       <button class="primary big" onclick={applyLaunch} disabled={busy || !auto}>{busy ? 'Сохраняю…' : 'Дальше'}<Icon name="arrow" size={16} /></button>
-    {:else if step === 'done'}
+    {:else if step === 'done' && geoReady}
       <button class="ghost" onclick={later} disabled={busy}>Закрыть, подключусь потом</button>
       {#if sys?.canRestartAsAdmin}
         <RestartAsAdmin />

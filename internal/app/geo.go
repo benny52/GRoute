@@ -30,8 +30,8 @@ type geoState struct {
 	mu       sync.Mutex
 	db       *geodata.DB
 	up       *geodata.Updater
-	busy     bool
-	progress [2]float64 // 0..1 per database while downloading
+	updating chan struct{} // closed after recompilation and status publication
+	progress [2]float64    // 0..1 per database while downloading
 	lastErr  string
 	viaVPN   bool
 	poke     chan struct{}
@@ -114,7 +114,10 @@ type GeoPopular struct {
 }
 
 func (c *Controller) geoSource() geodata.Source {
-	p := c.Prefs()
+	return geoSourceFor(c.Prefs())
+}
+
+func geoSourceFor(p store.Prefs) geodata.Source {
 	if p.GeoSource == "custom" {
 		return geodata.Source{ID: "custom", Name: "Свои ссылки", Site: p.GeoSiteURL, IP: p.GeoIPURL}
 	}
@@ -162,7 +165,7 @@ func (c *Controller) GeoInfo() GeoInfo {
 		info.Popular = append(info.Popular, gp)
 	}
 	c.geo.mu.Lock()
-	info.Busy, info.Progress, info.ViaVPN = c.geo.busy, c.geo.progress, c.geo.viaVPN
+	info.Busy, info.Progress, info.ViaVPN = c.geo.updating != nil, c.geo.progress, c.geo.viaVPN
 	if c.geo.lastErr != "" {
 		info.Error = c.geo.lastErr
 	}
@@ -187,10 +190,14 @@ func geoCategories(cfg rules.Config) []string {
 			continue
 		}
 		for _, d := range r.AllDomains() {
-			l := strings.ToLower(strings.TrimSpace(d))
-			if (strings.HasPrefix(l, "geosite:") || strings.HasPrefix(l, "geoip:")) && l != "geoip:private" && !seen[l] {
-				seen[l] = true
-				out = append(out, l)
+			kind, name, typed := strings.Cut(strings.ToLower(strings.TrimSpace(d)), ":")
+			if !typed || (kind != "geosite" && kind != "geoip") {
+				continue
+			}
+			category := kind + ":" + strings.TrimSpace(name)
+			if category != "geoip:private" && !seen[category] {
+				seen[category] = true
+				out = append(out, category)
 			}
 		}
 	}
@@ -304,14 +311,46 @@ func (c *Controller) UpdateGeo(ctx context.Context, force bool) (geodata.Result,
 // updateGeo downloads the databases of src that have a URL. scheduled:
 // the background update, which keeps a rollback.
 func (c *Controller) updateGeo(ctx context.Context, src geodata.Source, force, scheduled bool) (geodata.Result, error) {
-	c.geo.mu.Lock()
-	if c.geo.busy {
+	return c.withGeoUpdate(ctx, false, func() (geodata.Result, error) {
+		return c.downloadGeo(ctx, src, force, scheduled)
+	})
+}
+
+// The wizard waits for any current update and replans under the same
+// reservation. Settings and background updates keep their busy response.
+func (c *Controller) withGeoUpdate(ctx context.Context, wait bool, run func() (geodata.Result, error)) (geodata.Result, error) {
+	for {
+		c.geo.mu.Lock()
+		done := c.geo.updating
+		if done == nil {
+			break
+		}
 		c.geo.mu.Unlock()
-		return geodata.Result{}, errors.New("базы уже обновляются")
+		if !wait {
+			return geodata.Result{}, errors.New("базы уже обновляются")
+		}
+		select {
+		case <-done:
+		case <-ctx.Done():
+			return geodata.Result{}, ctx.Err()
+		}
 	}
-	c.geo.busy, c.geo.progress, c.geo.lastErr, c.geo.viaVPN = true, [2]float64{}, "", false
+	c.geo.updating, c.geo.progress, c.geo.lastErr, c.geo.viaVPN = make(chan struct{}), [2]float64{}, "", false
 	c.geo.mu.Unlock()
 	c.changed()
+	res, err := run()
+	c.geo.mu.Lock()
+	if err != nil {
+		c.geo.lastErr = err.Error()
+	}
+	close(c.geo.updating)
+	c.geo.updating = nil
+	c.geo.mu.Unlock()
+	c.changed()
+	return res, err
+}
+
+func (c *Controller) downloadGeo(ctx context.Context, src geodata.Source, force, scheduled bool) (geodata.Result, error) {
 	var res geodata.Result
 	err := geoLinksErr(src)
 	switch {
@@ -321,12 +360,6 @@ func (c *Controller) updateGeo(ctx context.Context, src geodata.Source, force, s
 	default:
 		res, err = c.geo.up.Update(ctx, src, force)
 	}
-	c.geo.mu.Lock()
-	c.geo.busy = false
-	if err != nil {
-		c.geo.lastErr = err.Error()
-	}
-	c.geo.mu.Unlock()
 	if err != nil {
 		c.Log.Warn("rule databases: update failed", "source", src.ID, "err", err)
 	}
@@ -334,7 +367,6 @@ func (c *Controller) updateGeo(ctx context.Context, src geodata.Source, force, s
 		c.Log.Info("rule databases updated", "source", src.ID, "notes", strings.Join(res.Notes, "; "))
 		c.recompileRules()
 	}
-	c.changed()
 	return res, err
 }
 
@@ -485,7 +517,9 @@ func (c *Controller) geoDue() (geodata.Source, bool) {
 		return src, false
 	}
 	// A failed update is retried: RunGeoUpdates backs off.
-	return src, st.LastError != "" || time.Since(st.Checked) >= time.Duration(p.GeoHours())*time.Hour
+	interval := time.Duration(p.GeoHours()) * time.Hour
+	return src, st.LastError != "" || src.Site != "" && time.Since(st.CheckedAt(geodata.Site)) >= interval ||
+		src.IP != "" && time.Since(st.CheckedAt(geodata.IP)) >= interval
 }
 
 // RunGeoUpdates keeps the databases fresh until ctx ends: at start, when

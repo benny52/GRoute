@@ -31,8 +31,10 @@ const (
 var sublayerID = wf.SublayerID(windows.GUID{Data1: 0x7a1d4c62, Data2: 0x3b5e, Data3: 0x4f0a,
 	Data4: [8]byte{0x9c, 0x21, 0x5e, 0x8d, 0x3f, 0x6a, 0x0b, 0x17}})
 
+var rulePrefix uint32 = 0x7a1d4c63
+
 func ruleID(layer int, kind byte) wf.RuleID {
-	return wf.RuleID(windows.GUID{Data1: 0x7a1d4c63, Data2: 0x3b5e, Data3: 0x4f0a,
+	return wf.RuleID(windows.GUID{Data1: rulePrefix, Data2: 0x3b5e, Data3: 0x4f0a,
 		Data4: [8]byte{0x9c, 0x21, 0x5e, 0x8d, 0x3f, 0x6a, byte(layer), kind}})
 }
 
@@ -77,7 +79,18 @@ var layers = []struct {
 	{wf.LayerALEAuthRecvAcceptV6, true, true},
 }
 
-const name = "HyRoute kill switch"
+var name = "HyRoute kill switch"
+
+// UseGRouteNames is called once at process startup, before reading any
+// filter or creating a Switch. A fork must never adopt HyRoute's block.
+func UseGRouteNames() {
+	sublayerID = wf.SublayerID(windows.GUID{Data1: 0x8c5b43d2, Data2: 0x647e, Data3: 0x4ea2,
+		Data4: [8]byte{0x9f, 0x58, 0xb4, 0x39, 0x67, 0xd0, 0x3c, 0x28}})
+	rulePrefix = 0x8c5b43d3
+	name = "GRoute kill switch"
+	ownerName = `Global\GRoute-kill-switch-8c5b43d2`
+	errNotOwner = errors.New("kill switch занят другим запущенным GRoute (например, у другого пользователя Windows)")
+}
 
 // ownerName: the fixed GUIDs are shared by every HyRoute on the machine.
 // Another one running at the same time in another Windows session (fast
@@ -100,6 +113,8 @@ var owner struct {
 const ownerSDDL = "O:BAD:(A;;GA;;;BA)(A;;GA;;;SY)"
 
 var errNotOwner = errors.New("kill switch занят другим запущенным HyRoute (например, у другого пользователя Windows)")
+
+var errNeedsAdmin = errors.New("для управления Kill Switch перезапустите GRoute от имени администратора")
 
 // claim makes this process the owner of the filters, or reports that
 // another HyRoute is. Any program may create a mutex in Global\: only one
@@ -184,6 +199,9 @@ type Switch struct {
 	// port stays closed to other hosts while the block holds, although
 	// Apps lets the program through (see Arm).
 	Self string
+	// ReadOnly allows the unelevated settings window to discover a block,
+	// without claiming it or changing Windows filters.
+	ReadOnly bool
 
 	mu    sync.Mutex
 	pass  *wf.Session // dynamic session holding the pass filters
@@ -384,7 +402,7 @@ func appsRule(i int, apps []string) *wf.Rule {
 	for _, id := range apps {
 		am = append(am, &wf.Match{Field: wf.FieldALEAppID, Op: wf.MatchTypeEqual, Value: id})
 	}
-	return &wf.Rule{ID: ruleID(i, kindApps), Name: name + ": HyRoute and Hysteria", Layer: layers[i].id, Sublayer: sublayerID,
+	return &wf.Rule{ID: ruleID(i, kindApps), Name: name + ": application and VPN cores", Layer: layers[i].id, Sublayer: sublayerID,
 		Weight: weightException, Action: wf.ActionPermit, Conditions: am}
 }
 
@@ -393,6 +411,9 @@ func appsRule(i int, apps []string) *wf.Rule {
 // the DNS servers and the relay's port are refreshed). relay is the port
 // the session's relay listens on (0: none).
 func (k *Switch) Arm(relay uint16) error {
+	if k.ReadOnly {
+		return errNeedsAdmin
+	}
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	if err := claim(); err != nil {
@@ -404,7 +425,7 @@ func (k *Switch) Arm(relay uint16) error {
 	}
 	defer s.Close()
 	err = s.AddSublayer(&wf.Sublayer{ID: sublayerID, Name: name,
-		Description: "Blocks the internet while HyRoute's routing is down", Weight: math.MaxUint16})
+		Description: "Blocks the internet while routing is down", Weight: math.MaxUint16})
 	if err != nil && !errors.Is(err, errAlreadyExists) {
 		return fmt.Errorf("kill switch: sublayer: %w", err)
 	}
@@ -452,6 +473,9 @@ func (k *Switch) replaceLocked(s *wf.Session) error {
 // let another copy's HyRoute.exe through, and the adapters' DNS servers
 // change with the network. The pass filters stay as they are.
 func (k *Switch) RefreshApps() error {
+	if k.ReadOnly {
+		return errNeedsAdmin
+	}
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	if err := claim(); err != nil {
@@ -509,6 +533,9 @@ func passRule(i int) *wf.Rule {
 
 // Release removes everything: the internet opens.
 func (k *Switch) Release() error {
+	if k.ReadOnly {
+		return errNeedsAdmin
+	}
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	if err := claim(); err != nil {
@@ -547,8 +574,21 @@ func (k *Switch) Engaged() (bool, error) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	on, err := installed()
+	if err != nil && k.ReadOnly {
+		return false, fmt.Errorf("перезапустите GRoute от имени администратора для проверки оставшейся блокировки: %w", err)
+	}
 	if err != nil || !on {
 		return false, err
+	}
+	if k.ReadOnly {
+		left, err := Leftover()
+		if err != nil {
+			return true, err
+		}
+		if !left {
+			return true, errNotOwner
+		}
+		return true, nil
 	}
 	if err := claim(); err != nil {
 		return true, err

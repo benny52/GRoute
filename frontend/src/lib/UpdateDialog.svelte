@@ -1,9 +1,9 @@
 <script lang="ts">
-  // Offered HyRoute update: versions, changelog, "Обновить / Позже".
-  import { onDestroy } from 'svelte';
+  // The user opens this dialog from Home or Settings.
+  import { onDestroy, onMount } from 'svelte';
   import { api, errText, fmtBytes, type Updates } from '../api';
 
-  let { updates, onclose, onchange }: { updates: Updates; onclose: () => void; onchange: () => void } = $props();
+  let { updates, onclose, onchange, resume = '' }: { updates: Updates; onclose: () => void; onchange: () => void; resume?: string } = $props();
 
   let error = $state('');
   let applying = $state(false);
@@ -16,12 +16,17 @@
   const downloading = $derived(!applying && (busy || updates.appStage === 'downloading'));
   let closed = false;
   onDestroy(() => (closed = true));
+  onMount(() => {
+    if (resume && resume === updates.app?.version) void start();
+  });
 
   async function start() {
     busy = true;
     error = '';
     try {
-      if (updates.appStage !== 'ready') await api.DownloadAppUpdate();
+      const version = updates.app!.version;
+      if (await api.ApproveAppUpdate(version)) return;
+      if (updates.appStage !== 'ready') await api.DownloadAppVersion(version);
       // Install only from an open dialog, never behind the user's back:
       // the downloaded update stays ready for «Установить…» in Settings.
       if (!closed) {
@@ -46,18 +51,18 @@
 
 {#if updates.app}
   <div class="backdrop">
-    <div class="dialog panel">
-      <h2>Доступно обновление HyRoute</h2>
+    <div class="dialog panel" role="dialog" aria-labelledby="client-update-title">
+      <h2 id="client-update-title">Обновление GRoute</h2>
       <p>Сейчас <b>{updates.current}</b> → новая версия <b>{updates.app.version}</b> <span class="muted">({fmtBytes(updates.app.size)})</span></p>
       <div class="notes">{updates.app.notes || 'Описание изменений не приложено.'}</div>
       {#if updates.appStage === 'downloading' || (busy && !applying)}
         <div class="bar"><div style="width: {Math.round(updates.appProgress * 100)}%"></div></div>
         <p class="muted">Загрузка и проверка SHA256… Окно можно скрыть: загрузка продолжится, установить обновление можно будет в «Настройках».</p>
       {:else if applying}
-        <p class="muted">Установка: HyRoute отключит маршрутизацию, закроется и запустится заново.</p>
+        <p class="muted">GRoute завершает работу для установки обновления.</p>
       {:else}
         <p class="muted small">
-          Перед установкой HyRoute снимет фильтры и остановит Hysteria. Если новая версия не запустится, вернётся текущая.
+          GRoute на время установки остановит маршрутизацию и перезапустится с вашими настройками. Если новая версия не запустится, программа вернёт прежнюю.
         </p>
       {/if}
       {#if error}<div class="note error">{error}</div>{/if}
@@ -74,8 +79,7 @@
 {/if}
 
 <style>
-  /* Above the other dialogs (global .backdrop, z-index 40): it opens by
-     itself and may come up over an open editor. */
+  /* Keep the confirmation above the main window. */
   .backdrop { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.45); display: grid; place-items: center; z-index: 50; }
   .dialog { width: min(640px, 92vw); max-height: 88vh; overflow: auto; }
   .notes { white-space: pre-wrap; background: var(--panel-2); border-radius: 6px; padding: 10px 12px; max-height: 280px; overflow: auto; font-size: 13px; user-select: text; margin-bottom: 10px; }

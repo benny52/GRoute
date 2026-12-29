@@ -9,7 +9,10 @@ import (
 	"strings"
 	"sync"
 
+	"golang.org/x/sys/windows"
+
 	"github.com/lardan099/hyroute/internal/autostart"
+	"github.com/lardan099/hyroute/internal/core"
 )
 
 // A kill switch block outlives HyRoute on purpose (a crash must not let
@@ -33,6 +36,20 @@ func signInCheck(check bool, leftover func() (bool, error)) bool {
 	}
 	on, err := leftover()
 	return on || err != nil
+}
+
+func killSwitchCheckAllowed(groute, installed, elevated, protected bool) bool {
+	return !groute || installed && elevated && protected
+}
+
+func killSwitchApps(exe string, managers ...*core.Manager) []string {
+	paths := []string{exe}
+	for _, manager := range managers {
+		if manager != nil {
+			paths = append(paths, manager.Paths()...)
+		}
+	}
+	return paths
 }
 
 type checkPlan int
@@ -97,7 +114,7 @@ var checkMu sync.Mutex
 // other programs could replace (see planAutostart). Task Scheduler is slow
 // to ask: callers run it in the background.
 func (g *GUI) syncKillSwitchCheck() {
-	if isPortableBuild() {
+	if isPortableBuild() && (!runningInstalledGRoute() || !windows.GetCurrentProcessToken().IsElevated()) {
 		return
 	}
 	checkMu.Lock()

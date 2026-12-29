@@ -11,6 +11,7 @@ import (
 	"github.com/lardan099/hyroute/internal/flows"
 	"github.com/lardan099/hyroute/internal/hysteria"
 	"github.com/lardan099/hyroute/internal/session"
+	"github.com/lardan099/hyroute/internal/settings"
 	"github.com/lardan099/hyroute/internal/tunnels"
 )
 
@@ -209,6 +210,48 @@ func (c *Controller) Reconnect() error {
 	}
 	c.disconnectLocked(false)
 	return c.connectLocked()
+}
+
+// SetWindowsTUN serializes a capture-mode change with connects, disconnects
+// and automatic recovery. Keep the same rule profile and kill-switch policy.
+func (c *Controller) SetWindowsTUN(enabled bool) error {
+	c.lifeMu.Lock()
+	defer c.lifeMu.Unlock()
+	if err := c.closingLocked(); err != nil {
+		return err
+	}
+	save := func(on bool) error {
+		_, err := c.commitWith(func() (settings.Settings, string, bool, error) {
+			st := c.Settings()
+			st.WindowsTUN = &on
+			return st, "", true, nil
+		})
+		return err
+	}
+	old := c.Settings()
+	if old.TUNEnabled() == enabled {
+		return nil
+	}
+	if err := save(enabled); err != nil {
+		return err
+	}
+	c.mu.Lock()
+	active := c.sess != nil
+	c.mu.Unlock()
+	if !active {
+		return nil
+	}
+	c.disconnectLocked(false)
+	if err := c.connectLocked(); err != nil {
+		if rollback := save(old.TUNEnabled()); rollback != nil {
+			return errors.Join(err, fmt.Errorf("не удалось вернуть прежний режим: %w", rollback))
+		}
+		if restore := c.connectLocked(); restore != nil {
+			return errors.Join(err, fmt.Errorf("не удалось восстановить подключение: %w", restore))
+		}
+		return fmt.Errorf("переключение отменено, прежнее подключение восстановлено: %w", err)
+	}
+	return nil
 }
 
 // ---- status ----

@@ -29,10 +29,11 @@ import (
 
 type Config struct {
 	// DLLDir holds WinDivert.dll and WinDivert64.sys.
-	DLLDir  string
-	Options Options
-	Tunnels Tunnels
-	Log     *slog.Logger
+	DLLDir    string
+	WintunDLL string // absolute path prepared by the launcher
+	Options   Options
+	Tunnels   Tunnels
+	Log       *slog.Logger
 	// OnFail is called once when the engine removes its filters after an
 	// error (the kill switch closes the internet then).
 	OnFail func()
@@ -52,6 +53,7 @@ type Engine struct {
 	cfg Config
 	log *slog.Logger
 
+	tun           *windowsTUN
 	driver        *divert.DriverInfo
 	driverVersion string
 
@@ -225,15 +227,33 @@ func New(cfg Config) *Engine {
 	if cfg.Log == nil {
 		cfg.Log = slog.Default()
 	}
+	if cfg.Options.WindowsTUN {
+		cfg.Options.ReflectDirect = true
+		cfg.Options.IPHelperAfter = time.Microsecond
+	}
 	e := &Engine{cfg: cfg, log: cfg.Log, mains: make(map[*divert.Handle]bool), loops: make(map[*loopState]struct{})}
+	if cfg.Options.WindowsTUN {
+		e.tun = &windowsTUN{}
+		e.tun.fwd = &udpForwarder{resolve: e.tun.network.outbound, listen: listenTunUDP, deliver: e.deliverTun, log: cfg.Log}
+	}
 	e.Core = NewCore(cfg.Options, cfg.Tunnels, procinfo.NewCache(), e.inject)
 	e.Core.Log = cfg.Log
 	e.Core.SelfPID = uint32(os.Getpid())
 	e.Core.SystemDNS = (&systemDNS{}).Has
 	e.Core.IPv4Route = (&ipv4Route{}).Has
+	if e.tun != nil {
+		e.Core.IPv4Route = func() bool {
+			_, err := e.tun.network.outbound(netip.AddrFrom4([4]byte{1, 1, 1, 1}))
+			return err == nil
+		}
+	}
 	e.Core.OwnerFallback = func(proto uint8, local, remote netip.AddrPort) (uint32, bool) {
 		if proto == packet.ProtoTCP {
 			return attrib.LookupTCPOwner(local, remote)
+		}
+		if cfg.Options.WindowsTUN {
+			pid, err := attrib.LookupUDPOwnerStrict(local)
+			return pid, err == nil && pid != 0
 		}
 		if pid, ok := attrib.LookupUDPOwner(local); ok || !local.Addr().Unmap().Is4() {
 			return pid, ok
@@ -252,6 +272,9 @@ func New(cfg Config) *Engine {
 // ServerIPRoom is how many more server IPs the exclusion filter can take
 // (a group check's temporary Hysteria adds its servers to the union).
 func (e *Engine) ServerIPRoom() int {
+	if e.tun != nil {
+		return 4096
+	}
 	e.mainMu.Lock()
 	defer e.mainMu.Unlock()
 	return maxServerIPs - len(e.serverIPs)
@@ -374,6 +397,9 @@ func portableDriver(d *divert.DriverInfo, err error, trusted string, start func(
 
 // Start loads WinDivert and opens the handles.
 func (e *Engine) Start() error {
+	if e.tun != nil {
+		return e.startTun()
+	}
 	if err := divert.Load(e.cfg.DLLDir); err != nil {
 		return err
 	}
@@ -469,6 +495,11 @@ func (e *Engine) Start() error {
 // a handle excluding it is open, so after a failed swap the next call with
 // the same list tries again.
 func (e *Engine) SetServerIPs(ips []netip.Addr) error {
+	// TUN handles transports by their owning PID. A machine-wide host
+	// exclusion would also exempt unrelated applications using the same IP.
+	if e.tun != nil {
+		return nil
+	}
 	ips = serverExclusions(ips)
 	if e.running.Load() && e.failed.Load() {
 		// Not even mainMu: a swap stuck behind a send that never returns
@@ -646,6 +677,10 @@ func lockWithin(mu *sync.RWMutex, d time.Duration) bool {
 // waits for the packets already on their way. sendMu is not held through
 // it, so fail-open never waits for a send.
 func (e *Engine) inject(pkt []byte, addr *divert.Address) {
+	if e.tun != nil {
+		e.injectTun(pkt, addr)
+		return
+	}
 	e.swapMu.RLock()
 	defer e.swapMu.RUnlock()
 	e.sendMu.RLock()
@@ -673,6 +708,10 @@ func (e *Engine) ResetConnections() {
 // return, and Disconnect, and the next Connect waiting for the machine
 // lock, must not hang on it.
 func (e *Engine) Stop() {
+	if e.tun != nil {
+		e.stopTun()
+		return
+	}
 	if !e.running.Swap(false) {
 		return
 	}
@@ -895,6 +934,11 @@ func allStacks() string {
 // (dns). While running it hot-swaps the main handle like SetServerIPs; a
 // failed swap leaves the capture as it was.
 func (e *Engine) SetDNSCapture(on bool) error {
+	// All routable TCP/UDP already crosses the adapter, including queries
+	// to private resolvers; the live Core.DNSPol controls their handling.
+	if e.tun != nil {
+		return nil
+	}
 	if e.running.Load() && e.failed.Load() {
 		return nil // as SetServerIPs: there is no filter to update
 	}

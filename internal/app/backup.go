@@ -21,7 +21,7 @@ import (
 )
 
 // «Резервная копия» (backup.md): the whole configuration in one
-// .hyroute-backup file (internal/backup), restored section by section after
+// .groute-backup file (internal/backup), restored section by section after
 // a preview and a plan the user confirms (backup_plan.go), written with a
 // byte-exact rollback (backup_commit.go) and an undo of the last restore
 // (restore-undo.sealed). The API works on bytes: only the GUI shows dialogs

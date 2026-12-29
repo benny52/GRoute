@@ -3,7 +3,7 @@
   // The file is built (and encrypted) first; then Windows asks where to put
   // it. The password lives only in this dialog and is cleared after every
   // attempt.
-  import { onDestroy, untrack } from 'svelte';
+  import { onDestroy, onMount, untrack } from 'svelte';
   import { api, errText, type BackupMsg, type BackupSectionInfo } from '../api';
   import { appearance, hide, hidePaths } from '../state.svelte';
   import Icon from './Icon.svelte';
@@ -17,6 +17,13 @@
   let chosen = $state<Record<string, boolean>>({});
   let error = $state('');
   let busy = $state(false);
+  let dialog: HTMLDialogElement;
+
+  onMount(() => {
+    const element = dialog;
+    element.showModal();
+    return () => element.close();
+  });
 
   async function load(secrets: boolean) {
     try {
@@ -74,15 +81,15 @@
   let downOnBackdrop = false;
 </script>
 
-<svelte:window onkeydown={(e) => e.key === 'Escape' && !e.defaultPrevented && !busy && onclose('')} />
-
+<dialog bind:this={dialog} aria-labelledby="bk-save-title"
+  oncancel={(e) => { e.preventDefault(); if (!busy) onclose(''); }}>
 <div
   class="backdrop"
   role="presentation"
   onmousedown={(e) => (downOnBackdrop = e.target === e.currentTarget)}
   onclick={(e) => downOnBackdrop && e.target === e.currentTarget && !busy && onclose('')}
 >
-  <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="bk-save-title">
+  <div class="dialog">
     <div class="row">
       <h2 class="grow" id="bk-save-title">Сохранить резервную копию</h2>
       <button class="icon" aria-label="Закрыть" onclick={() => onclose('')} disabled={busy}><Icon name="x" /></button>
@@ -135,8 +142,11 @@
     </p>
   </div>
 </div>
+</dialog>
 
 <style>
+  dialog { margin: 0; padding: 0; border: 0; width: 100%; height: 100%; max-width: none; max-height: none; color: var(--text); background: transparent; }
+  dialog::backdrop { background: transparent; }
   .sections { display: grid; gap: 4px; margin: 10px 0 14px; }
   .sec { display: grid; grid-template-columns: auto 150px 1fr; gap: 10px; align-items: baseline; padding: 4px 0; }
   .sec.off .title { color: var(--muted); }

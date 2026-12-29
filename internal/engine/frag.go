@@ -146,7 +146,7 @@ func (c *Core) fragOut(raw []byte, addr *divert.Address) {
 	// policy intercepts: its fragmented queries must reach the DNS check.
 	excluded := c.excluded(f.Dst)
 	hold := f.Routable() && excluded && c.dnsHold(f.Dst)
-	if !f.Routable() || excluded && !hold && !c.trackedPrivateFragments(&f) {
+	if !f.Routable() || excluded && !hold && !(c.Opt.WindowsTUN && f.Reassemblable()) && !c.trackedPrivateFragments(&f) {
 		// Protocols the engine does not route (ICMP, ESP, GRE...: their
 		// whole packets are not captured either) go on unchanged.
 		c.Inject(raw, addr)
@@ -175,7 +175,7 @@ func (c *Core) fragOut(raw []byte, addr *divert.Address) {
 		c.fragLegacy(&f, fk, key, raw, addr, now)
 		return
 	}
-	in := fragIn{lim: math.MaxInt, exclPass: hold && f.Offset == 0 && f.DstPort != 53}
+	in := fragIn{lim: math.MaxInt, exclPass: !c.Opt.WindowsTUN && hold && f.Offset == 0 && f.DstPort != 53}
 	if f.Offset == 0 && !in.exclPass && f.UDPLen-8 > socks5.UDPPayloadAlways {
 		if lim := socks5.MaxUDPPayload(socks5.AddrFromAddrPort(key.Dst)); f.UDPLen-8 > lim {
 			// Too big for Hysteria. An existing Tunnel flow drops it at
@@ -444,7 +444,7 @@ func (c *Core) fragFirstLocked(act *fragAct, fk packet.FragKey, key nat.FlowKey,
 	// Dropped at once only when the whole datagram would reach udpSend's
 	// size check anyway: the flow's tunnel is up, so udpOut would neither
 	// retarget it nor fail it as unavailable.
-	tooBig := uf != nil && uf.route == rules.Tunnel && f.UDPLen-8 > in.lim && uf == in.peek && in.tunUp
+	tooBig := !c.Opt.WindowsTUN && uf != nil && uf.route == rules.Tunnel && f.UDPLen-8 > in.lim && uf == in.peek && in.tunUp
 	big := func() {
 		act.big, act.bigN, act.bigLim, act.bigDst = uf.rec, f.UDPLen-8, in.lim, key.Dst
 	}
@@ -454,7 +454,7 @@ func (c *Core) fragFirstLocked(act *fragAct, fk packet.FragKey, key nat.FlowKey,
 		case in.exclPass: // dns: no flow, nothing counted, as for whole excluded packets
 			c.fragSetLocked(fk, e, fragPass, now.Add(fragPassTTL)).flow = key
 			act.inject = true
-		case f.DstPort == 53 || f.UDPLen < 8 || uf == nil:
+		case c.Opt.WindowsTUN || f.DstPort == 53 || f.UDPLen < 8 || uf == nil:
 			// DNS: the whole query goes through udpOut. A UDP length below
 			// the header: Add rejects it (the fast path must not pass an
 			// unchecked length). A new flow: decided whole by udpOut.
@@ -739,6 +739,11 @@ func (c *Core) injectDirect(p *packet.Packet, addr *divert.Address) {
 	if o, ok := p.Orig.(*fragOrigin); ok {
 		if p.Proto == packet.ProtoUDP && p.DstPort() == 53 {
 			c.DNS.AddQuery(false, p.Src(), p.Dst(), p.Payload()) // error ignored, as in HandleDNS
+		}
+		if c.Opt.WindowsTUN {
+			// DIRECT sends a UDP payload through a socket, which needs the whole datagram.
+			c.Inject(p.Buf, addr)
+			return
 		}
 		for i := range o.raws {
 			c.Inject(o.raws[i], &o.addrs[i])

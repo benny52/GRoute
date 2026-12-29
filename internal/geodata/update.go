@@ -96,7 +96,8 @@ type FileState struct {
 	SHA256     string    `json:"sha256"`
 	Size       int64     `json:"size"`
 	Categories int       `json:"categories"`
-	Updated    time.Time `json:"updated"` // when this content was installed
+	Updated    time.Time `json:"updated"`           // when this content was installed
+	Checked    time.Time `json:"checked,omitempty"` // last successful check of this file
 	URL        string    `json:"url"`
 	Verified   bool      `json:"verified"` // matched the published .sha256sum
 	// A rollback put this file in place while the source delivered
@@ -146,6 +147,34 @@ func (st State) Held(k Kind, url string) bool {
 		fs = st.IP
 	}
 	return url != "" && fs != nil && fs.HeldFor == url && fs.RolledBackFrom != ""
+}
+
+// CheckedAt also reads metadata written before each file had its own
+// timestamp. A failed attempt does not make an old file fresh.
+func (st State) CheckedAt(k Kind) time.Time {
+	fs := st.Site
+	if k == IP {
+		fs = st.IP
+	}
+	if fs == nil {
+		return time.Time{}
+	}
+	if !fs.Checked.IsZero() {
+		return fs.Checked
+	}
+	if st.LastError == "" && !st.Checked.IsZero() {
+		return st.Checked
+	}
+	return fs.Updated
+}
+
+// MatchesFile verifies the local bytes without contacting the source.
+func (db *DB) MatchesFile(k Kind, fs *FileState) bool {
+	if fs == nil || fs.SHA256 == "" {
+		return false
+	}
+	sum, err := fileSum(db.path(k))
+	return err == nil && strings.EqualFold(fs.SHA256, sum)
 }
 
 // Downloader fetches URLs; the default is a plain HTTP client. attempt is
@@ -314,6 +343,11 @@ func (u *Updater) update(ctx context.Context, src Source, force, scheduled bool)
 		if k == IP {
 			cur = &st.IP
 		}
+		// Preserve the previous successful check for a skipped or failing
+		// file before replacing the shared (legacy) timestamp.
+		if *cur != nil && (*cur).Checked.IsZero() {
+			(*cur).Checked = st.CheckedAt(k)
+		}
 		if url == "" {
 			continue
 		}
@@ -326,6 +360,7 @@ func (u *Updater) update(ctx context.Context, src Source, force, scheduled bool)
 			errs = append(errs, fmt.Sprintf("%s: %v", k.File(), err))
 			continue
 		}
+		fs.Checked = time.Now()
 		*cur = &fs
 		if changed {
 			res.Changed = true

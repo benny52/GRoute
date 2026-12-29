@@ -20,6 +20,18 @@ import (
 	"github.com/lardan099/hyroute/internal/update"
 )
 
+func TestDownloadUsesApprovedVersion(t *testing.T) {
+	c, _ := newCtl(t)
+	c.Updater = &Updater{Dir: t.TempDir(), UserStage: true}
+	c.Updater.state.App = &update.Available{Version: "v0.1.10"}
+	if err := c.DownloadAppVersion("v0.1.9"); err == nil {
+		t.Fatal("started download of a different release")
+	}
+	if c.Updater.state.AppStage != "" {
+		t.Fatal("stale confirmation changed download state")
+	}
+}
+
 // coreUpdated is a core manager with an installed update (v2.99.0) over
 // the bundled core (v2.12.3). Fake binaries contain their version.
 func coreUpdated(t *testing.T) *core.Manager {
@@ -64,7 +76,7 @@ func TestAWGHelperUpdateAvailableWithUpstreamOffline(t *testing.T) {
 }
 
 func TestPortableCoreVersionCheck(t *testing.T) {
-	hits := make(chan string, 4)
+	hits := make(chan string, 5)
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		hits <- r.URL.Path
 		if strings.HasSuffix(r.URL.Path, "/tags") {
@@ -83,7 +95,7 @@ func TestPortableCoreVersionCheck(t *testing.T) {
 	cl := &release.Client{API: api.URL, HTTP: api.Client()}
 	h.Client, x.Client, a.Client = cl, cl, cl
 	c, _ := newCtl(t)
-	c.Updater = &Updater{Core: h, Xray: x, AWG: a, Repo: "example/client", Client: cl, CoresOnly: true}
+	c.Updater = &Updater{Core: h, Xray: x, AWG: a, Repo: update.GRouteRepo, Client: cl}
 	probes := 0
 	c.Updater.AWGEngineVersion = func(string) (string, error) {
 		probes++
@@ -105,11 +117,11 @@ func TestPortableCoreVersionCheck(t *testing.T) {
 	for path := range hits {
 		checked[path]++
 	}
-	if len(checked) != 4 || checked["/repos/apernet/hysteria/releases"] != 1 || checked["/repos/XTLS/Xray-core/releases"] != 1 || checked["/repos/benny52/GRoute/releases"] != 1 || checked["/repos/amnezia-vpn/amneziawg-go/tags"] != 1 {
+	if len(checked) != 4 || checked["/repos/apernet/hysteria/releases"] != 1 || checked["/repos/XTLS/Xray-core/releases"] != 1 || checked["/repos/benny52/GRoute/releases"] != 2 || checked["/repos/amnezia-vpn/amneziawg-go/tags"] != 1 {
 		t.Fatalf("unexpected requests: %v", checked)
 	}
 	if c.DownloadAppUpdate() == nil {
-		t.Fatal("portable allowed a client update")
+		t.Fatal("client update offered without a matching release asset")
 	}
 	c.Updater.RequiresAdmin = true
 	for _, change := range []func() error{c.RollbackCore, c.RollbackXray, c.RollbackAWG, c.InstallCore, c.InstallXray, c.InstallAWG} {

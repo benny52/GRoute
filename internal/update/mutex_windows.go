@@ -13,6 +13,20 @@ import (
 // process can set, and open to them and SYSTEM only.
 const updaterMutexSDDL = "O:BAD:P(A;;GA;;;SY)(A;;GA;;;BA)"
 
+func grouteMutexName() string {
+	if windows.GetCurrentProcessToken().IsElevated() {
+		return `Global\GRouteUpdater`
+	}
+	return `Local\GRouteUpdater`
+}
+
+func ourUpdaterMutex(h windows.Handle) bool {
+	if Platform == PlatformGRoute && !windows.GetCurrentProcessToken().IsElevated() {
+		return true // Local session singleton; this helper runs without elevation.
+	}
+	return adminOwned(h)
+}
+
 // adminOwned reports whether the object h is owned by Administrators or
 // SYSTEM. Any program may create an object in Global\ (a mutex needs no
 // privilege), but not with that owner: one of UpdaterMutex's name that
@@ -37,6 +51,17 @@ func HoldUpdaterMutex() (release func(), other bool, err error) {
 	if err != nil {
 		return nil, false, err
 	}
+	if Platform == PlatformGRoute && !windows.GetCurrentProcessToken().IsElevated() {
+		h, err := windows.CreateMutex(nil, true, name)
+		if errors.Is(err, windows.ERROR_ALREADY_EXISTS) {
+			windows.CloseHandle(h)
+			return func() {}, true, nil
+		}
+		if err != nil {
+			return nil, false, err
+		}
+		return func() { windows.CloseHandle(h) }, false, nil
+	}
 	sd, err := windows.SecurityDescriptorFromString(updaterMutexSDDL)
 	if err != nil {
 		return nil, false, err
@@ -52,7 +77,7 @@ func HoldUpdaterMutex() (release func(), other bool, err error) {
 		return func() { windows.CloseHandle(h) }, false, nil
 	case errors.Is(err, windows.ERROR_ALREADY_EXISTS):
 		defer windows.CloseHandle(h)
-		return func() {}, adminOwned(h), nil
+		return func() {}, ourUpdaterMutex(h), nil
 	case errors.Is(err, windows.ERROR_ACCESS_DENIED):
 		// An updater's mutex lets Administrators read its owner: one
 		// that cannot be read is not an updater's.
@@ -77,5 +102,5 @@ func UpdaterRunning() bool {
 		return false
 	}
 	defer windows.CloseHandle(h)
-	return adminOwned(h)
+	return ourUpdaterMutex(h)
 }

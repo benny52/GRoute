@@ -96,6 +96,8 @@ var accentNames = map[string]string{"blue": "Синий", "violet": "Фиоле�
 // key never travels (prefsNever).
 var settingLabels = map[string]string{
 	"killSwitch":      "Kill switch",
+	"windowsTUN":      "TUN в Windows",
+	"tunMTU":          "MTU интерфейса TUN",
 	"blockQUIC":       "Блокировать QUIC с неизвестным сайтом",
 	"blockIPv6Tunnel": "Не пускать IPv6 в VPN",
 	"preferRemoteDNS": "Узнавать адрес сайта на сервере",
@@ -199,7 +201,7 @@ var errNewerSection = errors.New("формат новее, чем читает �
 // sectionErr is the text of a section that cannot be imported.
 func sectionErr(err error) string {
 	if s := err.Error(); strings.Contains(s, "unknown field") || errors.Is(err, errNewerSection) {
-		return "Раздел сделан более новой версией HyRoute и не читается этой: " + s
+		return "Раздел сделан более новой версией GRoute и не читается этой: " + s
 	}
 	return "Раздел повреждён: " + err.Error()
 }
@@ -605,6 +607,7 @@ func collectSections(st cfgState, keys []string, secrets bool, app *BackupAppear
 			refs = append(refs, f.Main)
 			for _, g := range f.Groups {
 				refs = append(refs, g.ID)
+				refs = append(refs, g.Excluded...)
 			}
 			err = put(key, f)
 		case "rules":

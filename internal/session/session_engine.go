@@ -75,7 +75,7 @@ func Start(cfg Config) (_ *Session, err error) {
 		s.mgr.New = RunnerFactory(cfg)
 	}
 
-	eng := engine.New(engine.Config{
+	engCfg := engine.Config{
 		DLLDir: cfg.Dir,
 		Tunnels: func(profile string) engine.Tunnel {
 			if e := s.mgr.Get(profile); e != nil {
@@ -104,7 +104,9 @@ func Start(cfg Config) (_ *Session, err error) {
 			TCPOnly:               cfg.TCPOnly,
 			ResetUnknownDomain:    cfg.ResetUnknownDomain,
 		},
-	})
+	}
+	configureCapture(&engCfg, cfg)
+	eng := engine.New(engCfg)
 	s.eng = eng
 	// The relay listens before the engine routes anything (the engine
 	// needs its port): a connection that comes first has no NAT entry.

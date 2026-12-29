@@ -71,6 +71,20 @@ func TestStage(t *testing.T) {
 	}
 }
 
+func TestWintunIndependentOfWinDivert(t *testing.T) {
+	b, err := os.ReadFile("../../build/deps.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	files, err := WintunFromDeps(b)
+	if err != nil || len(files) != 1 || files[0].Name != "wintun.dll" {
+		t.Fatal(files, err)
+	}
+	if files[0].URL != "https://www.wintun.net/builds/wintun-0.14.1.zip" || files[0].Member != "wintun/bin/amd64/wintun.dll" {
+		t.Fatal(files[0])
+	}
+}
+
 func zipOf(t *testing.T, files map[string]string) []byte {
 	var buf bytes.Buffer
 	zw := zip.NewWriter(&buf)

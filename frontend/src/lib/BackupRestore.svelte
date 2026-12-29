@@ -199,17 +199,17 @@
       </div>
     {:else if step === 'choose' && preview}
       <p class="muted small">
-        {hideFile(preview.fileName)}{preview.created ? ` · создана ${fmtDateTime(preview.created)}` : ''}{preview.app ? ` · HyRoute ${preview.app}` : ''}
+        {hideFile(preview.fileName)}{preview.created ? ` · создана ${fmtDateTime(preview.created)}` : ''}{preview.app ? ` · версия ${preview.app}` : ''}
       </p>
       {#if preview.legacy}
-        <div class="note info small">Копия HyRoute 1.2 (.hyroute): её разделы восстанавливаются так же. «Только правила» из такой копии не меняет kill switch и другие настройки.</div>
+        <div class="note info small">Копия прежнего формата (.hyroute). Можно выбрать разделы для восстановления. При выборе «Только правила» параметры Kill Switch сохраняются.</div>
       {/if}
       {#if !preview.secrets}
         <div class="note warn small">Копия без паролей: серверы придут без паролей — впишите их в редакторе сервера, иначе они не подключатся. Подписок в такой копии нет.</div>
       {/if}
       {#if preview.newer}
         <div class="note warn small">
-          Копия сделана более новой версией HyRoute{preview.app ? ` (${preview.app})` : ''}. Разделы, которые эта версия не понимает, отмечены ниже.
+          Копия сделана более новой версией приложения{preview.app ? ` (${preview.app})` : ''}. Ниже отмечены разделы, которые требуют обновления GRoute.
         </div>
       {/if}
       {#if preview.unknown.length}

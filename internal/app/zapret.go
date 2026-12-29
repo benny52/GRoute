@@ -9,6 +9,7 @@ import (
 	"maps"
 	"math/rand/v2"
 	"net/netip"
+	"net/url"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -106,6 +107,19 @@ var (
 	}
 	zapretSpawn func(exe string, args, env []string, out io.Writer) (hysteria.Child, error) // nil = winws2
 )
+
+// zapretCheck keeps the Windows DNS client's lookups for this check out of
+// DNS routing, just as OwnDial does for direct HTTP requests. Prober opens
+// TCP itself, so it does not pass through OwnDial. The engine already sends
+// our process's TCP connections directly, including the live health checks.
+func (c *Controller) zapretCheck(ctx context.Context, slot int, urls []string) zapret.Result {
+	for _, raw := range urls {
+		if u, err := url.Parse(raw); err == nil && u.Hostname() != "" {
+			c.passOwnName(u.Hostname())
+		}
+	}
+	return zapretCheckFunc(ctx, slot, urls)
+}
 
 // ZapretView is the «Обход DPI» page.
 type ZapretView struct {
@@ -969,7 +983,7 @@ func (c *Controller) zapretPickLocked(why string) (ZapretView, error) {
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				r := zapretCheckFunc(ctx, slot, checks[t])
+				r := c.zapretCheck(ctx, slot, checks[t])
 				mu.Lock()
 				out[t] = r
 				mu.Unlock()
@@ -987,7 +1001,7 @@ func (c *Controller) zapretPickLocked(why string) (ZapretView, error) {
 	// fail the others' pick. They are left out, and said so.
 	var skipped []string
 	if slices.Contains(left, zapret.Sites) {
-		r := zapretCheckFunc(ctx, 0, zapret.SiteProbes(cfg.Sites))
+		r := c.zapretCheck(ctx, 0, zapret.SiteProbes(cfg.Sites))
 		var notes []string
 		for _, f := range r.Failed {
 			if !f.Kind.Bypassable() && !slices.Contains(skipped, f.Host) {

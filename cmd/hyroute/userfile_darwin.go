@@ -26,6 +26,9 @@ type fileUser struct {
 	groups []uint32 // the first is the primary group
 }
 
+// macOS keeps the file chooser in the connected user's window.
+func (g *GUI) defaultBackupFolder(bool) (string, error) { return "", nil }
+
 var errDialogGone = errors.New("окно, в котором выбран файл, закрылось: повторите")
 
 // command runs name as u: Go's child drops to u's groups and uid before

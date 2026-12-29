@@ -6,6 +6,7 @@ package settings
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"time"
 
 	"github.com/lardan099/hyroute/internal/rules"
@@ -24,6 +25,8 @@ type Settings struct {
 	// KillSwitch: keep the internet closed when routing stops without a
 	// Disconnect (crash, engine failure). Off when omitted.
 	KillSwitch *bool `json:"killSwitch,omitempty"`
+	WindowsTUN *bool `json:"windowsTUN,omitempty"`
+	TUNMTU     int   `json:"tunMTU,omitempty"`
 }
 
 // EngineOptions is the non-rules part of Settings, with the same JSON keys.
@@ -38,6 +41,8 @@ type EngineOptions struct {
 	ExactWebDomains *bool `json:"exactWebDomains,omitempty"`
 	SniffTimeoutMs  int   `json:"sniffTimeoutMs,omitempty"`
 	KillSwitch      *bool `json:"killSwitch,omitempty"`
+	WindowsTUN      *bool `json:"windowsTUN,omitempty"`
+	TUNMTU          int   `json:"tunMTU,omitempty"`
 }
 
 // Options returns the engine options of s.
@@ -49,6 +54,8 @@ func (s *Settings) Options() EngineOptions {
 		ExactWebDomains: s.ExactWebDomains,
 		SniffTimeoutMs:  s.SniffTimeoutMs,
 		KillSwitch:      s.KillSwitch,
+		WindowsTUN:      s.WindowsTUN,
+		TUNMTU:          s.TUNMTU,
 	}
 }
 
@@ -60,6 +67,8 @@ func (s *Settings) SetOptions(o EngineOptions) {
 	s.ExactWebDomains = o.ExactWebDomains
 	s.SniffTimeoutMs = o.SniffTimeoutMs
 	s.KillSwitch = o.KillSwitch
+	s.WindowsTUN = o.WindowsTUN
+	s.TUNMTU = o.TUNMTU
 }
 
 func boolOr(p *bool, def bool) bool {
@@ -74,6 +83,13 @@ func (s *Settings) IPv6TunnelBlocked() bool { return boolOr(s.BlockIPv6Tunnel, t
 func (s *Settings) RemoteDNS() bool         { return boolOr(s.PreferRemoteDNS, true) }
 func (s *Settings) ExactWeb() bool          { return boolOr(s.ExactWebDomains, true) }
 func (s *Settings) KillSwitchOn() bool      { return boolOr(s.KillSwitch, false) }
+func (s *Settings) TUNEnabled() bool        { return boolOr(s.WindowsTUN, false) }
+func (s *Settings) EffectiveTUNMTU() int {
+	if s.TUNMTU == 0 {
+		return 1500
+	}
+	return s.TUNMTU
+}
 
 func (s *Settings) SniffTimeout() time.Duration {
 	switch {
@@ -96,6 +112,9 @@ func Parse(b []byte) (*Settings, *rules.Set, error) {
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&s); err != nil {
 		return nil, nil, err
+	}
+	if s.TUNMTU != 0 && (s.TUNMTU < 1280 || s.TUNMTU > 65535) {
+		return nil, nil, errors.New("MTU виртуального адаптера должен быть от 1280 до 65535")
 	}
 	// A hand-edited file without "rules" (or "rules": null) has no rules:
 	// the UI gets [] rather than null.

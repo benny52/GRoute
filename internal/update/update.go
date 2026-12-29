@@ -23,6 +23,9 @@ import (
 const (
 	SumsName     = "SHA256SUMS"
 	ManifestName = "manifest.json"
+)
+
+var (
 	// Required files of a release package.
 	MainExe    = "HyRoute.exe"
 	UpdaterExe = "hyroute-updater.exe"
@@ -61,6 +64,9 @@ type Available struct {
 // Check looks for a release newer than current. channel "beta" also
 // accepts prereleases.
 func Check(ctx context.Context, c *release.Client, repo, current, channel string) (Available, bool, error) {
+	if repo == GRouteRepo {
+		return checkGRoute(ctx, c, current)
+	}
 	list, err := c.Releases(ctx, repo)
 	if err != nil {
 		return Available{}, false, err
@@ -73,7 +79,11 @@ func Check(ctx context.Context, c *release.Client, repo, current, channel string
 	if !has {
 		return Available{}, false, fmt.Errorf("в релизе %s нет пакета %s", r.Tag, ZipName(r.Tag))
 	}
-	av := Available{Version: r.Tag, Notes: r.Body, Published: r.Published, Page: r.Page, Size: a.Size, zipURL: a.URL}
+	return verifiedOffer(ctx, c, r, a, r.Tag)
+}
+
+func verifiedOffer(ctx context.Context, c *release.Client, r release.Release, a release.Asset, version string) (Available, bool, error) {
+	av := Available{Version: version, Notes: r.Body, Published: r.Published, Page: r.Page, Size: a.Size, zipURL: a.URL}
 	if s, has := r.Asset(SumsName); has {
 		if b, err := c.Fetch(ctx, s.URL); err == nil {
 			if sum := release.SumFor(b, a.Name); sum != "" {
@@ -86,6 +96,11 @@ func Check(ctx context.Context, c *release.Client, repo, current, channel string
 	}
 	if len(av.sums) == 0 {
 		return av, false, errors.New("у релиза нет контрольных сумм (SHA256SUMS): обновление небезопасно")
+	}
+	for _, sum := range av.sums {
+		if b, err := hex.DecodeString(sum); err != nil || len(b) != sha256.Size || !strings.EqualFold(sum, av.sums[0]) {
+			return Available{}, false, errors.New("некорректная или противоречивая контрольная сумма пакета")
+		}
 	}
 	return av, true, nil
 }
@@ -117,6 +132,9 @@ func Stage(ctx context.Context, c *release.Client, a Available, root string, pro
 		os.RemoveAll(dir)
 		return "", fmt.Errorf("пакет версии %s вместо %s", m.Version, a.Version)
 	}
+	if Platform == PlatformGRoute {
+		os.Remove(zipPath)
+	}
 	return files, nil
 }
 
@@ -129,23 +147,31 @@ func extract(zipPath, dst string) error {
 	if err := os.MkdirAll(dst, 0o755); err != nil {
 		return err
 	}
+	var total uint64
 	for _, f := range zr.File {
 		if f.FileInfo().IsDir() {
 			continue
 		}
-		// Flat package only: no paths, no traversal.
+		// The GRoute package also contains managed browser extension files.
 		name := f.Name
-		if name != filepath.Base(name) || strings.ContainsAny(name, `\/:`) || name == ".." {
+		if !(Platform == PlatformGRoute && name == ManifestName) && !allowedPackageFile(name) {
 			return fmt.Errorf("недопустимое имя в пакете: %q", name)
 		}
-		if f.UncompressedSize64 > 300<<20 {
+		if !f.Mode().IsRegular() {
+			return fmt.Errorf("%s: ожидался обычный файл", name)
+		}
+		if f.UncompressedSize64 > 300<<20 || total+f.UncompressedSize64 > 600<<20 {
 			return fmt.Errorf("%s: слишком большой", name)
+		}
+		total += f.UncompressedSize64
+		if err := prepareDestination(dst, name); err != nil {
+			return err
 		}
 		rc, err := f.Open()
 		if err != nil {
 			return err
 		}
-		out, err := os.Create(filepath.Join(dst, name))
+		out, err := os.OpenFile(filepath.Join(dst, name), os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0600)
 		if err != nil {
 			rc.Close()
 			return err
@@ -168,6 +194,9 @@ func Verify(dir string) (Manifest, error) {
 		return VerifyApp(dir)
 	}
 	var m Manifest
+	if err := checkPackagePath(dir, ManifestName); err != nil {
+		return m, err
+	}
 	b, err := os.ReadFile(filepath.Join(dir, ManifestName))
 	if err != nil {
 		return m, errors.New("в пакете нет manifest.json")
@@ -175,14 +204,21 @@ func Verify(dir string) (Manifest, error) {
 	if err := json.Unmarshal(b, &m); err != nil {
 		return m, fmt.Errorf("manifest.json: %w", err)
 	}
-	for _, need := range []string{MainExe, UpdaterExe} {
+	required := []string{MainExe, UpdaterExe}
+	if Platform == PlatformGRoute {
+		required = grouteFiles
+	}
+	for _, need := range required {
 		if _, ok := m.Files[need]; !ok {
 			return m, fmt.Errorf("в пакете нет %s", need)
 		}
 	}
 	for name, want := range m.Files {
-		if name != filepath.Base(name) || name == ManifestName {
+		if !allowedPackageFile(name) || name == ManifestName {
 			return m, fmt.Errorf("недопустимое имя %q", name)
+		}
+		if err := checkPackagePath(dir, name); err != nil {
+			return m, err
 		}
 		got, err := FileSHA256(filepath.Join(dir, name))
 		if err != nil {
@@ -241,6 +277,9 @@ func Apply(staging, target string) (*Swap, error) {
 }
 
 func (sw *Swap) put(src, dst, name string) error {
+	if err := prepareDestination(sw.Target, name); err != nil {
+		return err
+	}
 	tmp := dst + ".new"
 	if err := copyFile(src, tmp); err != nil {
 		os.Remove(tmp)
@@ -268,11 +307,23 @@ func (sw *Swap) put(src, dst, name string) error {
 func (sw *Swap) Undo() error {
 	var errs []error
 	for _, n := range sw.Added {
+		if err := checkPackagePath(sw.Target, n); err != nil {
+			errs = append(errs, err)
+			continue
+		}
 		if err := removeOrSetAside(filepath.Join(sw.Target, n)); err != nil {
 			errs = append(errs, err)
 		}
 	}
 	for _, n := range sw.Replaced {
+		if err := checkPackagePath(sw.Target, n+".old"); err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		if err := checkPackagePath(sw.Target, n); err != nil {
+			errs = append(errs, err)
+			continue
+		}
 		dst := filepath.Join(sw.Target, n)
 		if err := removeOrSetAside(dst); err != nil {
 			errs = append(errs, err)
@@ -290,11 +341,17 @@ func (sw *Swap) Undo() error {
 
 // Commit deletes the .old copies and the journal.
 func (sw *Swap) Commit() {
-	for _, n := range sw.Replaced {
-		os.Remove(filepath.Join(sw.Target, n+".old"))
-	}
+	// Once the new client reported healthy, a surviving journal would
+	// undo only the subset for which backups have not yet been removed.
 	if sw.journal != "" {
-		os.Remove(sw.journal)
+		if err := os.Remove(sw.journal); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return
+		}
+	}
+	for _, n := range sw.Replaced {
+		if checkPackagePath(sw.Target, n+".old") == nil {
+			os.Remove(filepath.Join(sw.Target, n+".old"))
+		}
 	}
 }
 
@@ -304,7 +361,7 @@ func copyFile(src, dst string) error {
 		return err
 	}
 	defer in.Close()
-	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o755)
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0o755)
 	if err != nil {
 		return err
 	}

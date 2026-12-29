@@ -1,7 +1,7 @@
 # Резервная копия
 
-- **Формат** (`internal/backup`, без зависимостей от остального кода). Один файл `.hyroute-backup`:
-  конверт JSON `{format: "hyroute-backup", version: 1, encrypted, …}`. С паролем: полезная нагрузка
+- **Формат** (`internal/backup`). Новые копии записываются в `.groute-backup` с заголовком
+  `{format: "groute-backup", version: 1, encrypted, …}`. При восстановлении принимаются также прежние `.hyroute-backup` и `.hyroute`. С паролем полезная нагрузка
   — gzip(JSON), AES-256-GCM, ключ Argon2id (t=3, m=64 МиБ, p=4, соль 16 байт;
   `golang.org/x/crypto/argon2`), весь заголовок (`version/cipher/kdf/time/memory/threads/salt`) —
   AAD, поэтому неверный пароль и подмена неотличимы. Границы KDF проверяются до Argon2 (память ≤ 128

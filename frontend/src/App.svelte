@@ -1,9 +1,9 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
-  import { api, onEvent, errText, reportUnsaved, type Updates } from './api';
+  import { onMount, tick } from 'svelte';
+  import { api, onEvent, errText, reportUnsaved, type BackupMsg, type Updates } from './api';
   import { ui, hide, setPrivacy, applyTheme, noteSettingsRev, setExpert, setupDone, setupStep } from './state.svelte';
   import { pruneSubAcks, subAlerts } from './state.svelte'; // subinfo
-  import { startRestore } from './state.svelte'; // backup
+  import { noteBackup, startRestore } from './state.svelte'; // backup
   import { every, setWindowShown } from './poll';
   import Icon from './lib/Icon.svelte';
   import Home from './lib/Home.svelte';
@@ -24,6 +24,8 @@
   import { toast } from './toast.svelte'; // netmodes
   import { netAt } from './api'; // netmodes
   import BackupRestore from './lib/BackupRestore.svelte'; // backup
+  import BackupSave from './lib/BackupSave.svelte';
+  import AssignmentDialog from './lib/AssignmentDialog.svelte';
   import Zapret from './lib/Zapret.svelte'; // zapret
 
   const brandIcon = new URL('../../build/windows/icon.png', import.meta.url).href;
@@ -60,10 +62,45 @@
   // the full interface).
   const page = $derived(shown.some((p) => p.id === stay) ? stay : 'home');
   let setup = $state(false);
+  let beforeSetup = $state<'' | 'ask' | 'save'>('');
+  let savedBeforeSetup = $state(false);
+  let setupOpener: HTMLElement | null = null;
+
+  function requestSetup() {
+    setupOpener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    savedBeforeSetup = false;
+    beforeSetup = 'ask';
+  }
+
+  async function cancelSetup() {
+    beforeSetup = '';
+    await tick();
+    setupOpener?.focus();
+    setupOpener = null;
+  }
+
+  function openSetup() {
+    setupOpener = null;
+    beforeSetup = '';
+    setup = true;
+  }
+
+  function backupBeforeSetup(path: string, warnings: BackupMsg[] = []) {
+    if (!path) {
+      beforeSetup = 'ask';
+      return;
+    }
+    noteBackup('Резервная копия сохранена:', path, warnings);
+    savedBeforeSetup = true;
+    openSetup();
+  }
   let actionError = $state('');
   let updates = $state<Updates | null>(null);
   let notice = $state('');
   let showUpdate = $state(false);
+  let resumedVersion = $state('');
+  let offerRouting = $state(false);
+  let restoringVPN = $state(false);
   let coreLater = $state(false);
 
   function go(id: string) {
@@ -100,12 +137,12 @@
     // look like a new copy: no servers. Nothing is decided then: the full
     // interface for this run only, and no setup over the banner that says
     // what is wrong.
-    let loadError = ui.status?.loadError;
-    if (!ui.status)
+    let status = ui.status;
+    if (!status)
       try {
-        loadError = (await api.Status()).loadError;
+        status = await api.Status();
       } catch {}
-    if (loadError) {
+    if (status?.loadError) {
       if (ui.expert === null) ui.expert = true;
       return;
     }
@@ -115,16 +152,56 @@
     // The setup opens by itself on the first start of the simple mode, and
     // in either mode where it stopped: after the restart «Установить» makes
     // in the middle of it, or a quit.
-    if (setupStep() !== '' || (!ui.expert && !setupDone() && ui.profiles.length === 0)) setup = true;
+    if (setupStep() !== '') openSetup();
+    else if (!ui.expert && !setupDone() && ui.profiles.length === 0) {
+      // A subscription can have no supported servers. A fresh copy also has
+      // one implicit ruleset, with no rules and the direct default action.
+      let offerBackup = true;
+      try {
+        const [rulesets, subscriptions] = await Promise.all([api.Rulesets(), api.Subscriptions()]);
+        offerBackup = !!rulesets.error || rulesets.saved || rulesets.list.some((r) => r.rules > 0 || r.defaultAction !== 'direct')
+          || subscriptions.length > 0 || ui.groups.length > 0;
+      } catch {}
+      if (setup || beforeSetup || setupDone()) return;
+      if (offerBackup) requestSetup();
+      else openSetup();
+    }
   }
 
   async function refreshUpdates() {
     try {
       const u = await api.Updates();
-      // Offer a HyRoute update once per run unless postponed ("Позже").
-      if (u.app && !u.appSkipped && (!updates?.app || updates.app.version !== u.app.version)) showUpdate = true;
       updates = u;
     } catch {}
+  }
+
+  async function resumeConfirmedUpdate() {
+    try {
+      const version = await api.ResumeAppUpdate();
+      if (!version) return;
+      const result = await api.CheckUpdates();
+      updates = result;
+      if (result.app?.version !== version) {
+        actionError = result.appError || 'Предложение обновления изменилось. Проверьте обновления в настройках.';
+        return;
+      }
+      resumedVersion = version;
+      showUpdate = true;
+    } catch (e) {
+      actionError = errText(e);
+    }
+  }
+
+  async function restoreUpdateVPN() {
+    restoringVPN = true;
+    try {
+      await api.RestoreUpdateVPN();
+      offerRouting = false;
+    } catch (e) {
+      actionError = errText(e);
+    } finally {
+      restoringVPN = false;
+    }
   }
 
   onMount(() => {
@@ -132,6 +209,10 @@
       ui.mac = p === 'macos';
       ui.installed = p === 'windows-groute-installed';
       ui.portable = p === 'windows-portable' || ui.installed;
+      if (ui.portable) {
+        void resumeConfirmedUpdate();
+        api.CanRestoreUpdateVPN().then(offer => (offerRouting = offer)).catch(() => {});
+      }
     }).catch(() => {});
     applyTheme();
     refresh();
@@ -269,7 +350,7 @@
   }
 </script>
 
-<div class="app" inert={setup}>
+<div class="app" inert={setup || !!beforeSetup}>
   <aside>
     <div class="brand">
       <img class="logo" src={brandIcon} alt="" width="30" height="30" />
@@ -323,6 +404,19 @@
           <button onclick={ksRelease}>Открыть интернет</button>
         </div>
       {/if}
+      {#if page === 'home' && updates?.app && !updates.appSkipped}
+        <div class="note info row">
+          <Icon name="download" size={16} />
+          <span class="grow">Доступна новая версия GRoute. У вас {updates.current}.</span>
+          <button class="primary" onclick={() => (showUpdate = true)}>Обновить до {updates.app.version.replace(/^v/, '')}</button>
+        </div>
+      {/if}
+      {#if offerRouting && !online}
+        <div class="note info row">
+          <span class="grow">Перед обновлением VPN был подключён. Для восстановления соединения потребуются права администратора.</span>
+          <button class="primary" disabled={restoringVPN} onclick={restoreUpdateVPN}>Восстановить VPN</button>
+        </div>
+      {/if}
       {#if !ui.portable && updates?.coreUpdate && !coreLater}
         <div class="note info row">
           <Icon name="download" size={16} />
@@ -357,7 +451,7 @@
     <div class="page">
       {#key ui.reloadKey}
       {#if page === 'home'}
-        <Home {go} onsetup={() => (setup = true)} />
+        <Home {go} onsetup={requestSetup} />
       {:else if page === 'rules'}
         <Rules />
       {:else if page === 'servers'}
@@ -379,7 +473,7 @@
       {:else if page === 'logs'}
         <Logs />
       {:else}
-        <System {updates} onupdates={refreshUpdates} oninstall={() => (showUpdate = true)} {installCore} {coreInstalling} onsetup={() => (setup = true)} />
+        <System {updates} onupdates={refreshUpdates} oninstall={() => (showUpdate = true)} {installCore} {coreInstalling} onsetup={requestSetup} />
       {/if}
       {/key}
     </div>
@@ -391,10 +485,21 @@
   <BackupRestore onclose={() => (ui.restore = false)} />
 {/if}
 
-{#if setup}
-  <Setup {go} onclose={() => (setup = false)} />
+{#if beforeSetup === 'ask'}
+  <AssignmentDialog title="Сохранить настройки перед запуском мастера?" onclose={cancelSetup}>
+    <p>Копия позволит вернуть серверы, подписки и правила, если новая настройка вам не подойдёт.</p>
+    <div class="actions">
+      <button onclick={cancelSetup}>Отмена</button>
+      <button onclick={openSetup}>Продолжить без копии</button>
+      <button class="primary" onclick={() => (beforeSetup = 'save')}>Сохранить копию и продолжить</button>
+    </div>
+  </AssignmentDialog>
+{:else if beforeSetup === 'save'}
+  <BackupSave onclose={backupBeforeSetup} />
+{:else if setup}
+  <Setup {go} {savedBeforeSetup} onclose={() => (setup = false)} />
 {:else if showUpdate && updates?.app}
-  <UpdateDialog {updates} onclose={() => (showUpdate = false)} onchange={refreshUpdates} />
+  <UpdateDialog {updates} resume={resumedVersion} onclose={() => { showUpdate = false; resumedVersion = ''; }} onchange={refreshUpdates} />
 {/if}
 
 <style>

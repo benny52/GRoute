@@ -332,6 +332,12 @@ export function confirmUnsaved(): boolean {
   return ui.unsaved <= 0 || confirm('В открытом редакторе есть несохранённые изменения. После восстановления страница обновится и они пропадут. Продолжить?');
 }
 
+export function noteBackup(text: string, path = '', warnings: BackupMsg[] = []) {
+  ui.backupNote = text;
+  ui.backupPath = path;
+  ui.backupWarnings = warnings;
+}
+
 // startRestore opens the restore dialog (App.svelte mounts it).
 export function startRestore() {
   if (confirmUnsaved()) ui.restore = true;

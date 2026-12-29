@@ -290,11 +290,16 @@ func macVersion() string {
 	return strings.TrimSpace(string(out))
 }
 
-func (g *GUI) RemoveFirewallRule() error       { return errMac }
-func (g *GUI) DeleteStaleDriverService() error { return errMac }
-func (g *GUI) MoveToProgramFiles() error       { return errMac }
-func (g *GUI) RestartAsAdmin() error           { return errMac }
-func (g *GUI) RestartForDPI() error            { return errMac }
+func (g *GUI) RemoveFirewallRule() error             { return errMac }
+func (g *GUI) DeleteStaleDriverService() error       { return errMac }
+func (g *GUI) MoveToProgramFiles() error             { return errMac }
+func (g *GUI) RestartAsAdmin() error                 { return errMac }
+func (g *GUI) SetWindowsTUN(bool) error              { return errMac }
+func (g *GUI) ApproveAppUpdate(string) (bool, error) { return false, nil }
+func (g *GUI) ResumeAppUpdate() string               { return "" }
+func (g *GUI) CanRestoreUpdateVPN() bool             { return false }
+func (g *GUI) RestoreUpdateVPN() error               { return errMac }
+func (g *GUI) RestartForDPI() error                  { return errMac }
 func (g *GUI) OpenServerPanel() error {
 	return errors.New("панель серверов (hyroute-server) запускается на Windows или Linux")
 }

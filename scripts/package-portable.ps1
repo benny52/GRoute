@@ -3,7 +3,10 @@
 # with the pinned client binaries, or prepare bin/ with scripts/fetch-deps.ps1.
 # Requires PowerShell on Windows x64 and the Go toolchain specified in go.mod.
 #Requires -Version 5.1
-param([string]$RuntimeDir = (Join-Path (Split-Path -Parent $PSScriptRoot) 'bin'))
+param(
+    [string]$RuntimeDir = (Join-Path (Split-Path -Parent $PSScriptRoot) 'bin'),
+    [string]$TestOutputDirectory
+)
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
@@ -11,7 +14,7 @@ $runtime = (Resolve-Path -LiteralPath $RuntimeDir).Path
 $deps = Get-Content -Raw (Join-Path $root 'build/deps.json') | ConvertFrom-Json
 $pins = [ordered]@{}
 $pins[$deps.hysteria.dest] = $deps.hysteria.sha256
-foreach ($dep in $deps.xray, $deps.windivert) {
+foreach ($dep in $deps.xray, $deps.windivert, $deps.wintun) {
     foreach ($file in $dep.files.PSObject.Properties) {
         $pins[[IO.Path]::GetFileName($file.Name)] = $file.Value
     }
@@ -31,6 +34,12 @@ $exe = Join-Path $stage 'GRoute.exe'
 $zipName = 'GRoute-portable-windows-amd64.zip'
 $zip = Join-Path $stage $zipName
 $dist = Join-Path $root 'dist'
+if ($TestOutputDirectory) {
+    $dist = [IO.Path]::GetFullPath($TestOutputDirectory)
+    if (!$dist.StartsWith($work + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) {
+        throw 'TestOutputDirectory must be inside .work'
+    }
+}
 $savedEnvironment = @{}
 function Set-BuildEnvironment($name, $value) {
     $savedEnvironment[$name] = [Environment]::GetEnvironmentVariable($name)
@@ -61,6 +70,10 @@ try {
     $awgHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $helper).Hash
     $pins['groute-awg.exe'] = $awgHash
     $files['groute-awg.exe'] = $helper
+    $updater = Join-Path $stage 'groute-updater.exe'
+    & $go build -trimpath -buildvcs=false -ldflags '-H windowsgui -X main.grouteBuild=true' -o $updater ./cmd/hyroute-updater
+    if ($LASTEXITCODE -ne 0) { throw 'Failed to build groute-updater.exe' }
+    $files['groute-updater.exe'] = $updater
     $browserHost = Join-Path $stage 'groute-browser-host.exe'
     & $go build -trimpath -buildvcs=false -ldflags '-X main.browserOnly=true' -o $browserHost ./cmd/hyroutectl
     if ($LASTEXITCODE -ne 0) { throw 'Failed to build groute-browser-host.exe' }
@@ -75,6 +88,7 @@ try {
     }
     $files['LICENSE.txt'] = Join-Path $root 'LICENSE'
     $files['THIRD-PARTY-NOTICES.txt'] = Join-Path $root 'THIRD-PARTY-NOTICES.txt'
+    $files['WINTUN-LICENSE.txt'] = Join-Path $root 'build/windows/WINTUN-LICENSE.txt'
     foreach ($name in $files.Keys) {
         if (!$pins.Contains($name)) { $pins[$name] = (Get-FileHash -Algorithm SHA256 -LiteralPath $files[$name]).Hash }
     }
@@ -87,6 +101,11 @@ try {
     & $go run "github.com/tc-hib/go-winres@$($deps.tools.goWinres)" patch --delete --no-backup --in build/windows/groute-portable.json --file-version $version --product-version $version $exe
     if ($LASTEXITCODE -ne 0) { throw 'Failed to embed GRoute resources' }
     $files['GRoute.exe'] = $exe
+    $pins['GRoute.exe'] = (Get-FileHash -Algorithm SHA256 -LiteralPath $exe).Hash
+    $manifestPath = Join-Path $stage 'manifest.json'
+    $packageManifest = @{version = "v$version"; files = $pins}
+    [IO.File]::WriteAllText($manifestPath, ($packageManifest | ConvertTo-Json -Depth 3), [Text.UTF8Encoding]::new($false))
+    $files['manifest.json'] = $manifestPath
 
     Add-Type -AssemblyName System.IO.Compression
     Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -127,15 +146,26 @@ try {
     if ($versionInfo.FileVersion -ne $version -or $versionInfo.ProductVersion -ne $version) { throw 'GRoute.exe has an unexpected version' }
     # Reserve the verified number before exposing its archive. A failure to
     # replace a locked ZIP can skip a number, but cannot reuse one.
-    $nextCounter = Join-Path $stage 'next-build.txt'
-    [IO.File]::WriteAllText($nextCounter, "$buildNumber" + [Environment]::NewLine)
-    [IO.File]::Replace($nextCounter, $counter, [NullString]::Value)
+    if (!$TestOutputDirectory) {
+        $nextCounter = Join-Path $stage 'next-build.txt'
+        [IO.File]::WriteAllText($nextCounter, "$buildNumber" + [Environment]::NewLine)
+        [IO.File]::Replace($nextCounter, $counter, [NullString]::Value)
+    }
     if ([IO.File]::Exists($target)) {
         [IO.File]::Replace($zip, $target, [NullString]::Value)
     } else {
         [IO.File]::Move($zip, $target)
     }
-    Get-FileHash -Algorithm SHA256 -LiteralPath $target
+    $zipDigest = Get-FileHash -Algorithm SHA256 -LiteralPath $target
+    $sums = Join-Path $dist 'SHA256SUMS'
+    $stagedSums = Join-Path $stage 'SHA256SUMS'
+    [IO.File]::WriteAllText($stagedSums, $zipDigest.Hash.ToLowerInvariant() + "  " + $zipName + [Environment]::NewLine, [Text.Encoding]::ASCII)
+    if ([IO.File]::Exists($sums)) {
+        [IO.File]::Replace($stagedSums, $sums, [NullString]::Value)
+    } else {
+        [IO.File]::Move($stagedSums, $sums)
+    }
+    $zipDigest
 } finally {
     if ($buildLock) { $buildLock.Dispose() }
     Pop-Location
