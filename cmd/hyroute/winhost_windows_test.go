@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"strings"
@@ -128,6 +129,30 @@ func TestWindowMessages(t *testing.T) {
 	}
 	if _, err := win.Call(context.Background(), "window.nothing"); err == nil {
 		t.Fatal("unknown window call answered")
+	}
+}
+
+// The installed and unpacked clients use the same build. Exercise the
+// window's dispatch path, not just GUI.ApplyAppUpdate. An occupied update
+// lock proves that the call reached the updater without running a helper.
+func TestGRouteWindowRoutesClientUpdate(t *testing.T) {
+	old := portableBuild
+	portableBuild = "true"
+	t.Cleanup(func() { portableBuild = old })
+
+	g := &GUI{}
+	g.updating.Store(true)
+	h := &winHost{g: g}
+	for _, step := range []struct {
+		method string
+		args   []json.RawMessage
+	}{
+		{"DownloadAppVersion", []json.RawMessage{json.RawMessage(`"0.1.10"`)}},
+		{"ApplyAppUpdate", nil},
+	} {
+		if _, err := h.answer(step.method, step.args); !errors.Is(err, errUpdateBusy) {
+			t.Errorf("%s did not reach the updater: %v", step.method, err)
+		}
 	}
 }
 

@@ -207,10 +207,12 @@ func (h *winHost) attach(peer *uirpc.Peer) {
 func (h *winHost) answer(method string, args []json.RawMessage) (any, error) {
 	if !strings.HasPrefix(method, "window.") {
 		if isPortableBuild() {
+			// Both GRoute installation modes use this binary. Let
+			// ApplyAppUpdate check the actual destination and privileges.
 			switch method {
 			case "SetAutostart", "SetCLIMode", "RemoveFirewallRule",
-				"DeleteStaleDriverService", "OpenServerPanel", "ApplyAppUpdate":
-				return nil, errors.New("Эта функция недоступна в портативной сборке GRoute")
+				"DeleteStaleDriverService", "OpenServerPanel":
+				return nil, errors.New("Эта команда недоступна в GRoute")
 			}
 		}
 		return h.g.dispatch(method, args)

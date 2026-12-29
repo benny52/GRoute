@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"errors"
 	"fmt"
@@ -41,6 +42,68 @@ func TestInstallGRouteBundle(t *testing.T) {
 	got, err := os.ReadFile(filepath.Join(target, member))
 	if err != nil || string(got) != "verified host" {
 		t.Fatalf("installed host changed: %q %v", got, err)
+	}
+}
+
+// A ZIP unpacked over an older installation adds files that its receipt
+// predates. A matching name alone must never authorize removing a file.
+func TestInstallGRouteOverLegacyZip(t *testing.T) {
+	src, target := t.TempDir(), filepath.Join(t.TempDir(), "GRoute")
+	if err := os.Mkdir(target, 0700); err != nil {
+		t.Fatal(err)
+	}
+	write := func(path string, data []byte) {
+		t.Helper()
+		if err := os.WriteFile(path, data, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	self := filepath.Join(src, "GRoute.exe")
+	old := filepath.Join(target, "GRoute.exe")
+	write(self, []byte("new"))
+	write(old, []byte("old"))
+	write(filepath.Join(target, installReceipt), []byte(`{"LICENSE.txt":"previous"}`))
+	write(filepath.Join(target, "LICENSE.txt"), []byte("previous"))
+	write(filepath.Join(src, "LICENSE.txt"), []byte("next"))
+	files := map[string]string{"LICENSE.txt": fmt.Sprintf("%x", sha256.Sum256([]byte("next")))}
+
+	// The distributed Windows license used CRLF, including on LF checkouts.
+	license, err := os.ReadFile(filepath.Join("..", "..", "build", "windows", "WINTUN-LICENSE.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	license = bytes.ReplaceAll(bytes.ReplaceAll(license, []byte("\r\n"), []byte("\n")), []byte("\n"), []byte("\r\n"))
+	for _, extra := range []struct {
+		name string
+		data []byte
+	}{
+		{"WINTUN-LICENSE.txt", []byte("edited")},
+		{"notes.txt", license},
+		{"manifest.json", []byte(`{"version":"v0.1.9","files":{"notes.txt":"mine"}}`)},
+		{"groute-updater.exe", []byte("unrecognized")},
+		{"wintun.dll", []byte("unrecognized")},
+	} {
+		path := filepath.Join(target, extra.name)
+		write(path, extra.data)
+		if err := installGRouteBundle(self, target, files); err == nil {
+			t.Fatalf("accepted unrelated %s", extra.name)
+		}
+		if data, err := os.ReadFile(path); err != nil || !bytes.Equal(data, extra.data) {
+			t.Fatalf("changed %s", extra.name)
+		}
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if data, err := os.ReadFile(old); err != nil || string(data) != "old" {
+		t.Fatal("a refused upgrade replaced the previous client")
+	}
+	write(filepath.Join(target, "WINTUN-LICENSE.txt"), license)
+	if err := installGRouteBundle(self, target, files); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(old); err != nil || string(data) != "new" {
+		t.Fatal("the legacy ZIP prevented the upgrade")
 	}
 }
 

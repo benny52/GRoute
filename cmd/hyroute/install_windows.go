@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"unsafe"
@@ -225,6 +226,27 @@ func installGRouteProgram() error {
 
 const installReceipt = ".groute-installed.json"
 
+// Manually unpacking the 0.1.9 or 0.1.10 release over an older install
+// left its receipt behind. Recognize only the exact additional files of
+// those two ZIPs by name and SHA-256. Never trust a loose manifest to
+// authorize removing files. A normal reinstall writes a fresh receipt.
+var legacyGRouteZipFiles = map[string][]string{
+	update.ManifestName: {
+		"747ba6ed3b0979c50fbd819222a1fc861d11a6eb7480598f8f66659f037c97c4",
+		"fa57d84c98995f362e4efb494b78f018c320f9b7ed08d9661d90747d54470c61",
+	},
+	"groute-updater.exe": {
+		"00df7f5ee5f2216b923bfa1db2b39edac263b26fca64011b7c889f225bfdde07",
+		"35986243377b68f250b43652e7127a3dff7a4f217451a44a133485618116d988",
+	},
+	"wintun.dll": {
+		"e5da8447dc2c320edc0fc52fa01885c103de8c118481f683643cacc3220dafce",
+	},
+	"WINTUN-LICENSE.txt": {
+		"183adac21e7d96c508c8fd34d394b7b6708bc81564ad1bad61ab66143a008cd2",
+	},
+}
+
 // Refuse to displace an unrelated folder or remove files the owner added.
 func checkManagedFolder(dir string) error {
 	marker, err := os.ReadFile(filepath.Join(dir, installReceipt))
@@ -246,8 +268,19 @@ func checkManagedFolder(dir string) error {
 		if err != nil {
 			return err
 		}
-		if d.Type().IsRegular() && (name == installReceipt || name == "GRoute.exe" || files[filepath.ToSlash(name)] != "") {
-			return nil
+		if d.Type().IsRegular() {
+			if name == installReceipt || name == "GRoute.exe" || files[filepath.ToSlash(name)] != "" {
+				return nil
+			}
+			if hashes, ok := legacyGRouteZipFiles[name]; ok {
+				got, err := update.FileSHA256(path)
+				if err != nil {
+					return err
+				}
+				if slices.Contains(hashes, got) {
+					return nil
+				}
+			}
 		}
 		return fmt.Errorf("перед обновлением перенесите свой файл из папки программы: %s", path)
 	})
