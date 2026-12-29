@@ -27,7 +27,7 @@ type trayServers struct {
 // «Обход DPI» item, each made while visible and then hidden (see
 // trayRulesetsMenu). trayReady calls it where they belong in the menu.
 func trayServersMenu() (srv *systray.MenuItem, slots []*systray.MenuItem) {
-	srv = systray.AddMenuItem("Сервер", "")
+	srv = systray.AddMenuItemCheckbox("Сервер", "", false)
 	slots = make([]*systray.MenuItem, trayServersMax)
 	for i := range slots {
 		slots[i] = srv.AddSubMenuItemCheckbox("", "", false)
@@ -128,6 +128,13 @@ func (g *GUI) trayServersLocked() {
 				it.Disable()
 			case trayOpHide:
 				it.Hide()
+			}
+		}
+		if selected := trayServerSelected(items); visible && selected != s.srv.Checked() {
+			if selected {
+				s.srv.Check()
+			} else {
+				s.srv.Uncheck()
 			}
 		}
 		s.srvShown, s.slotShown = trayApply(s.srvShown, s.slotShown, ops)

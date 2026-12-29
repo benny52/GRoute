@@ -17,7 +17,7 @@ func TestTrayServersView(t *testing.T) {
 		{ID: "a", Name: "NL & co"}, {ID: "b", Name: "DE"}, {ID: "c", Name: "Старый", Missing: true}, {ID: "g", Name: "Быстрые", Group: true},
 	}}
 	v, title, items, sig := trayServersView(b)
-	if !v || title != "Сервер: DE" || len(items) != 4 {
+	if !v || !trayServerSelected(items) || title != "Сервер: DE" || len(items) != 4 {
 		t.Fatalf("%v %q %+v", v, title, items)
 	}
 	// '&' doubled for the menu; a server gone from its subscription cannot
@@ -35,7 +35,7 @@ func TestTrayServersView(t *testing.T) {
 	}
 	// None chosen; a main one that is gone stays choosable (it is ticked).
 	b.Main = ""
-	if _, title, _, _ := trayServersView(b); title != "Сервер: не выбран" {
+	if _, title, rows, _ := trayServersView(b); title != "Сервер: не выбран" || trayServerSelected(rows) {
 		t.Fatal(title)
 	}
 	b.Main = "c"

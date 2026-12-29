@@ -69,6 +69,7 @@ func TestTrayFlagPopup(t *testing.T) {
 	appendItem(41, 8, label)       // checked
 	appendItem(42, 3, "🇸🇪 Резерв") // disabled
 	appendItem(43, 0, "RUDE")
+	appendItem(44, 8, "Обход DPI")
 	// GetObjectType can derive the type from a stale handle alone.
 	// GetObjectW also checks that the actual DIB still exists.
 	width := func(bitmap uintptr) int32 {
@@ -89,17 +90,21 @@ func TestTrayFlagPopup(t *testing.T) {
 		one, text := trayMenuEntry(menu, 0)
 		two, second := trayMenuEntry(menu, 1)
 		other, third := trayMenuEntry(menu, 2)
-		if one.id != 41 || one.state&8 == 0 || width(one.bitmap) != 52 || text != "[VLESS | TLS]\t✓" ||
-			two.id != 42 || two.state&3 == 0 || width(two.bitmap) != 16 || second != "Резерв\t" ||
+		dpi, title := trayMenuEntry(menu, 3)
+		if dpi.bitmap != 0 || dpi.state&mfChecked == 0 || title != "Обход DPI" || dpi.kind&mfOwnerDraw != 0 {
+			t.Fatal("native DPI check changed")
+		}
+		if one.id != 41 || one.state&8 == 0 || one.bitmap != 0 || one.kind&mfOwnerDraw == 0 || width(one.data) != 52 || text != label ||
+			two.id != 42 || two.state&3 == 0 || two.bitmap != 0 || two.kind&mfOwnerDraw == 0 || width(two.data) != 16 || second != "🇸🇪 Резерв" ||
 			other.id != 43 || other.bitmap != 0 || third != "RUDE" {
 			t.Fatalf("menu changed IDs, state, or labels: %q %+v, %q %+v, %q %+v", text, one, second, two, third, other)
 		}
 		popups.close(menu)
 		done, restored := trayMenuEntry(menu, 0)
-		if restored != label || done.bitmap != 0 || done.state&8 == 0 || len(popups) != 0 {
+		if restored != label || done.data != 0 || done.kind&mfOwnerDraw != 0 || done.bitmap != 0 || done.state&8 == 0 || len(popups) != 0 {
 			t.Fatalf("flag stayed on a reusable menu item: %q", restored)
 		}
-		if width(one.bitmap) != 0 || width(two.bitmap) != 0 {
+		if width(one.data) != 0 || width(two.data) != 0 {
 			t.Fatal("bitmap still allocated after closing the popup")
 		}
 	}
@@ -132,7 +137,7 @@ func TestTrayFlagWindowMessages(t *testing.T) {
 	// Like systray, add the parent with a command ID before attaching its submenu.
 	const parent = "Сервер: 6️⃣🇷🇺🇸🇪[XHTTP]"
 	title, _ := windows.UTF16PtrFromString(parent)
-	if ok, _, err := user32.NewProc("AppendMenuW").Call(root, 0, 40, uintptr(unsafe.Pointer(title))); ok == 0 {
+	if ok, _, err := user32.NewProc("AppendMenuW").Call(root, mfChecked, 40, uintptr(unsafe.Pointer(title))); ok == 0 {
 		t.Fatal(err)
 	}
 	link := trayItemInfo{mask: 4, submenu: sub}
@@ -148,7 +153,7 @@ func TestTrayFlagWindowMessages(t *testing.T) {
 	send.Call(hwnd, 0x117, sub, 0)
 	item, label := trayMenuEntry(root, 0)
 	entry, name := trayMenuEntry(sub, 0)
-	if item.bitmap == 0 || label != "Сервер: [XHTTP]\t" || entry.bitmap == 0 || name != "Резерв\t" {
+	if item.bitmap != 0 || item.state&mfChecked == 0 || item.kind&mfOwnerDraw == 0 || label != parent || entry.bitmap != 0 || entry.kind&mfOwnerDraw == 0 || name != "🇩🇪 Резерв" {
 		t.Fatalf("menu during WM_INITMENUPOPUP: %q %+v, %q %+v", label, item, name, entry)
 	}
 	// A subscription update reuses the visible slot. Keep the new title.
@@ -160,7 +165,7 @@ func TestTrayFlagWindowMessages(t *testing.T) {
 	}
 	send.Call(hwnd, 0x125, sub, 0)
 	entry, name = trayMenuEntry(sub, 0)
-	if entry.bitmap != 0 || name != "🇸🇪 Новый" || len(trayActivePopups) != 1 {
+	if entry.data != 0 || entry.kind&mfOwnerDraw != 0 || entry.bitmap != 0 || name != "🇸🇪 Новый" || len(trayActivePopups) != 1 {
 		t.Fatalf("submenu restore: %q %+v", name, entry)
 	}
 	// A second update removes only the flag while the popup is open.
@@ -171,12 +176,12 @@ func TestTrayFlagWindowMessages(t *testing.T) {
 	}
 	send.Call(hwnd, 0x125, sub, 0)
 	entry, name = trayMenuEntry(sub, 0)
-	if entry.bitmap != 0 || name != "Новый" {
+	if entry.data != 0 || entry.kind&mfOwnerDraw != 0 || entry.bitmap != 0 || name != "Новый" {
 		t.Fatalf("removed flag restored over fresh title: %q %+v", name, entry)
 	}
 	send.Call(hwnd, 0x212, 1, 0)
 	item, label = trayMenuEntry(root, 0)
-	if item.bitmap != 0 || label != parent || len(trayActivePopups) != 0 {
+	if item.data != 0 || item.kind&mfOwnerDraw != 0 || item.bitmap != 0 || label != parent || len(trayActivePopups) != 0 {
 		t.Fatalf("menu restore: %q %+v", label, item)
 	}
 }

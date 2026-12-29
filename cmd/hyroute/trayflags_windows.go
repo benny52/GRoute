@@ -15,16 +15,19 @@ import (
 )
 
 // Win32 menus have no WebView font fallback for flags and keycaps. Supply
-// the same Twemoji glyphs as a native bitmap, leaving text, arrows,
-// disabled items and keyboard navigation to Windows.
+// Twemoji in the text area. Windows still owns selection, activation,
+// accessibility labels and submenu navigation.
 const (
-	flagWidth  = 48
-	flagHeight = 36
-	mfChecked  = 0x08
-	miState    = 0x01
-	miID       = 0x02
-	miString   = 0x40
-	miBitmap   = 0x80
+	flagWidth   = 48
+	flagHeight  = 36
+	mfChecked   = 0x08
+	miState     = 0x01
+	miID        = 0x02
+	miString    = 0x40
+	miBitmap    = 0x80
+	miType      = 0x100
+	miData      = 0x20
+	mfOwnerDraw = 0x100
 )
 
 func traySheet(data []byte, width, height int) func() image.Image {
@@ -96,13 +99,7 @@ var (
 	trayMetrics      = user32.NewProc("GetSystemMetrics")
 )
 
-// Top-down, 32-bit premultiplied BGRA, as required by a themed Win32 menu.
-// Keep flags at 4:3 and keycaps square, centered along the same line.
-func trayEmojiBitmap(icons []string, size int) uintptr {
-	if len(icons) == 0 || len(icons) > trayTitleMax+1 {
-		return 0
-	}
-	size = min(flagWidth, max(16, size))
+func trayEmojiSize(icons []string, size int) (int, int) {
 	gap := max(2, size/6)
 	w, h := (size+gap)*len(icons)-gap, size*flagHeight/flagWidth
 	for _, code := range icons {
@@ -111,6 +108,18 @@ func trayEmojiBitmap(icons []string, size int) uintptr {
 			break
 		}
 	}
+	return w, h
+}
+
+// Top-down, 32-bit premultiplied BGRA, as required by a themed Win32 menu.
+// Keep flags at 4:3 and keycaps square, centered along the same line.
+func trayEmojiBitmap(icons []string, size int) uintptr {
+	if len(icons) == 0 || len(icons) > trayTitleMax+1 {
+		return 0
+	}
+	size = min(flagWidth, max(16, size))
+	gap := max(2, size/6)
+	w, h := trayEmojiSize(icons, size)
 	type bitmapHeader struct {
 		size          uint32
 		width, height int32
@@ -182,7 +191,7 @@ type trayItemInfo struct {
 
 func trayMenuEntry(menu, position uintptr) (trayItemInfo, string) {
 	var buf [256]uint16
-	item := trayItemInfo{mask: miID | miState | miString | miBitmap, text: &buf[0], count: uint32(len(buf))}
+	item := trayItemInfo{mask: miID | miState | miString | miBitmap | miData | miType, text: &buf[0], count: uint32(len(buf))}
 	item.size = uint32(unsafe.Sizeof(item))
 	ok, _, _ := trayGetItem.Call(menu, position, 1, uintptr(unsafe.Pointer(&item)))
 	if ok == 0 || item.count >= uint32(len(buf)-1) {
@@ -192,25 +201,39 @@ func trayMenuEntry(menu, position uintptr) (trayItemInfo, string) {
 	return item, windows.UTF16ToString(buf[:])
 }
 
-func setTrayFlagItem(menu uintptr, id uint32, title string, bitmap uintptr) bool {
-	text, err := windows.UTF16PtrFromString(title)
-	if err != nil {
-		return false
-	}
-	item := trayItemInfo{mask: miString | miBitmap, text: text, bitmap: bitmap}
+// Keep the menu's original title, ID, state and submenu. hbmpItem would
+// reserve a wide icon column for every row, including native check marks.
+// dwItemData holds a GDI handle, never a Go pointer.
+func setTrayFlagItem(menu uintptr, id, kind uint32, data uintptr) bool {
+	item := trayItemInfo{mask: miType | miData, kind: kind, data: data}
 	item.size = uint32(unsafe.Sizeof(item))
 	ok, _, _ := traySetItem.Call(menu, uintptr(id), 0, uintptr(unsafe.Pointer(&item)))
 	return ok != 0
 }
 
 type trayFlagItem struct {
-	original, plain string
-	bitmap          uintptr
+	before, after       string
+	bitmap              uintptr
+	width, height, size int
 }
 
-// Only the tray window's owning thread touches these entries. Each popup
-// keeps its own bitmaps while open. A menu item may be renamed, hidden or
-// reused by a subscription refresh before the popup closes.
+// Split the text at the graphics, so «Сервер:» precedes the flags.
+func trayFlagParts(label, plain string) (string, string) {
+	r := []rune(label)
+	for i := range r {
+		if trayEmojiLen(r[i:]) == 0 {
+			continue
+		}
+		before := strings.TrimSpace(string(r[:i]))
+		if strings.HasPrefix(plain, before) {
+			return before, strings.TrimSpace(plain[len(before):])
+		}
+		break
+	}
+	return "", plain
+}
+
+// All access is on the tray thread. A slot may be renamed or hidden while open.
 type trayFlagPopups map[uintptr]map[uint32]trayFlagItem
 
 func (p trayFlagPopups) open(menu uintptr, size int) {
@@ -221,36 +244,30 @@ func (p trayFlagPopups) open(menu uintptr, size int) {
 	if count > 256 {
 		return
 	}
+	size = min(flagWidth, max(16, size))
 	for i := uintptr(0); i < count; i++ {
 		item, label := trayMenuEntry(menu, i)
-		if item.bitmap != 0 || label == "" {
+		if item.bitmap != 0 || item.data != 0 || item.kind&mfOwnerDraw != 0 || label == "" {
 			continue
 		}
 		plain, icons := trayEmojiLabel(label)
 		if len(icons) == 0 {
 			continue
 		}
-		// With a bitmap Windows can indicate selection only by shading
-		// the icon. Add a visible check in the shortcut column, keeping
-		// the native checked state for accessibility and keyboard users.
-		// Keep the shortcut column even when empty. This also distinguishes
-		// the temporary label from a fresh title with just its flag removed.
-		plain += "\t"
-		if item.state&mfChecked != 0 {
-			plain += "✓"
-		}
-		bitmap := trayEmojiBitmap(icons, size)
-		if bitmap == 0 {
+		bmp := trayEmojiBitmap(icons, size)
+		if bmp == 0 {
 			continue
 		}
-		if !setTrayFlagItem(menu, item.id, plain, bitmap) {
-			trayDeleteBitmap.Call(bitmap)
+		if !setTrayFlagItem(menu, item.id, item.kind|mfOwnerDraw, bmp) {
+			trayDeleteBitmap.Call(bmp)
 			continue
 		}
 		if p[menu] == nil {
 			p[menu] = make(map[uint32]trayFlagItem)
 		}
-		p[menu][item.id] = trayFlagItem{label, plain, bitmap}
+		before, after := trayFlagParts(label, plain)
+		w, h := trayEmojiSize(icons, size)
+		p[menu][item.id] = trayFlagItem{before, after, bmp, w, h, size}
 	}
 }
 
@@ -262,15 +279,10 @@ func (p trayFlagPopups) close(menu uintptr) {
 	delete(p, menu)
 	count, _, _ := trayMenuCount.Call(menu)
 	for i := uintptr(0); count <= 256 && i < count; i++ {
-		item, title := trayMenuEntry(menu, i)
-		old, ok := items[item.id]
-		if !ok || old.bitmap != item.bitmap {
-			continue
+		item, _ := trayMenuEntry(menu, i)
+		if old, ok := items[item.id]; ok && item.data == old.bitmap {
+			setTrayFlagItem(menu, item.id, item.kind&^mfOwnerDraw, 0)
 		}
-		if title == old.plain {
-			title = old.original
-		}
-		setTrayFlagItem(menu, item.id, title, 0)
 	}
 	for _, item := range items {
 		trayDeleteBitmap.Call(item.bitmap)
@@ -297,6 +309,10 @@ var (
 
 func trayFlagWindowProc(hwnd, msg, w, l, id, callback uintptr) uintptr {
 	switch msg {
+	case 0x002C, 0x002B: // WM_MEASUREITEM, WM_DRAWITEM
+		if l != 0 && trayActivePopups.render(hwnd, msg, *(*unsafe.Pointer)(unsafe.Pointer(&l))) {
+			return 1
+		}
 	case 0x0117: // WM_INITMENUPOPUP
 		size, _, _ := trayMetrics.Call(50) // SM_CYSMICON
 		trayActivePopups.open(w, int(size))

@@ -48,6 +48,16 @@ func trayServersView(b app.ServersBrief) (visible bool, title string, items []tr
 	return true, "Сервер: " + trayMenuText(main), items, s.String()
 }
 
+// The parent reflects the same selection as the server submenu.
+func trayServerSelected(items []trayRS) bool {
+	for _, item := range items {
+		if item.Checked {
+			return true
+		}
+	}
+	return false
+}
+
 // trayZapretView is the «Обход DPI» item: shown once services are chosen
 // on the page, ticked while the bypass is on.
 func trayZapretView(b app.ZapretBrief) (visible bool, title string, checked bool) {
