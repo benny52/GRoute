@@ -1,8 +1,8 @@
 # План развития GRoute
 
-В `main` находится [0.1.9](docs/release-notes/groute-portable-0.1.9.md). В `dev` подготовлена [0.1.10](docs/release-notes/groute-portable-0.1.10.md) по [сверке с выпусками 1.3.44–1.3.52](docs/upstream-review-2026-12-29.md). [План и результаты проверок](openspec/changes/stabilize-client-010/tasks.md). [История версий](CHANGELOG.md) и [опубликованные выпуски](https://github.com/benny52/GRoute/releases) ведутся отдельно.
+[Стабильный выпуск GRoute 0.1.10 для Windows](https://github.com/benny52/GRoute/releases/tag/portable-0.1.10) включает [изменения](docs/release-notes/groute-portable-0.1.10.md) по [сверке с выпусками 1.3.44–1.3.52](docs/upstream-review-2026-12-29.md). [План и результаты проверок](openspec/changes/stabilize-client-010/tasks.md) · [История версий](CHANGELOG.md).
 
-Главная проверка — [обновление установленного клиента](openspec/changes/update-groute-stable/tasks.md) с 0.1.9 после выхода следующего стабильного выпуска из `main`. Проверить подтверждение Windows, перезапуск, сохранение настроек и восстановление VPN.
+Главная проверка — [обновление установленного клиента](openspec/changes/update-groute-stable/tasks.md) с 0.1.9 до 0.1.10 из `main`. Проверить подтверждение Windows, перезапуск, сохранение настроек и восстановление VPN.
 
 В [тестовой сборке 0.1.8](docs/release-notes/groute-portable-0.1.8.md) — [резервная копия перед повторной настройкой](openspec/changes/offer-backup-before-setup/tasks.md) и [подготовка баз выбранных правил при завершении мастера](openspec/changes/prepare-wizard-rule-databases/tasks.md).
 
