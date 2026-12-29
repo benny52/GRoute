@@ -72,7 +72,7 @@ func TestTrayFlagPopup(t *testing.T) {
 		two, second := trayMenuEntry(menu, 1)
 		other, third := trayMenuEntry(menu, 2)
 		if one.id != 41 || one.state&8 == 0 || width(one.bitmap) != 34 || text != "1️⃣ [VLESS | TLS]\t✓" ||
-			two.id != 42 || two.state&3 == 0 || width(two.bitmap) != 16 || second != "Резерв" ||
+			two.id != 42 || two.state&3 == 0 || width(two.bitmap) != 16 || second != "Резерв\t" ||
 			other.id != 43 || other.bitmap != 0 || third != "RUDE" {
 			t.Fatalf("menu changed IDs, state, or labels: %q %+v, %q %+v, %q %+v", text, one, second, two, third, other)
 		}
@@ -130,7 +130,7 @@ func TestTrayFlagWindowMessages(t *testing.T) {
 	send.Call(hwnd, 0x117, sub, 0)
 	item, label := trayMenuEntry(root, 0)
 	entry, name := trayMenuEntry(sub, 0)
-	if item.bitmap == 0 || label != "Сервер: 6️⃣ [XHTTP]" || entry.bitmap == 0 || name != "Резерв" {
+	if item.bitmap == 0 || label != "Сервер: 6️⃣ [XHTTP]\t" || entry.bitmap == 0 || name != "Резерв\t" {
 		t.Fatalf("menu during WM_INITMENUPOPUP: %q %+v, %q %+v", label, item, name, entry)
 	}
 	// A subscription update reuses the visible slot. Keep the new title.
@@ -144,6 +144,17 @@ func TestTrayFlagWindowMessages(t *testing.T) {
 	entry, name = trayMenuEntry(sub, 0)
 	if entry.bitmap != 0 || name != "🇸🇪 Новый" || len(trayActivePopups) != 1 {
 		t.Fatalf("submenu restore: %q %+v", name, entry)
+	}
+	// A second update removes only the flag while the popup is open.
+	send.Call(hwnd, 0x117, sub, 0)
+	change.text, _ = windows.UTF16PtrFromString("Новый")
+	if ok, _, err := traySetItem.Call(sub, 41, 0, uintptr(unsafe.Pointer(&change))); ok == 0 {
+		t.Fatal(err)
+	}
+	send.Call(hwnd, 0x125, sub, 0)
+	entry, name = trayMenuEntry(sub, 0)
+	if entry.bitmap != 0 || name != "Новый" {
+		t.Fatalf("removed flag restored over fresh title: %q %+v", name, entry)
 	}
 	send.Call(hwnd, 0x212, 1, 0)
 	item, label = trayMenuEntry(root, 0)

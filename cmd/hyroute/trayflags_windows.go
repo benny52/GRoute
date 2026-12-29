@@ -203,8 +203,11 @@ func (p trayFlagPopups) open(menu uintptr, size int) {
 		// With a bitmap Windows can indicate selection only by shading
 		// the icon. Add a visible check in the shortcut column, keeping
 		// the native checked state for accessibility and keyboard users.
+		// Keep the shortcut column even when empty. This also distinguishes
+		// the temporary label from a fresh title with just its flag removed.
+		plain += "\t"
 		if item.state&mfChecked != 0 {
-			plain += "\t✓"
+			plain += "✓"
 		}
 		bitmap := trayFlagBitmap(flags, size)
 		if bitmap == 0 {

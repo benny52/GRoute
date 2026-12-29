@@ -9,7 +9,7 @@
 
 ## Исправление установки из окна GRoute
 
-[Стабильная версия 0.1.11 для Windows](https://github.com/benny52/GRoute/releases/tag/portable-0.1.11). SHA-256 архива `40ce93ea75588ea1ddd19b8519465ab05cf56992bbbf7ef12e7cd7018e042bbc`.
+[Стабильная версия 0.1.11 для Windows](https://github.com/benny52/GRoute/releases/tag/portable-0.1.11). SHA-256 архива `0a6fa7fbfb23401b09a7171797c81086e1b25234238a699322d14d2674597244`.
 
 В 0.1.9 и 0.1.10 ранний запрет в `winHost.answer` останавливал `ApplyAppUpdate` для общей Windows-сборки, включая установленный клиент. Проверка интерфейса с подменённым ответом и отдельный запуск помощника пропустили этот участок.
 
