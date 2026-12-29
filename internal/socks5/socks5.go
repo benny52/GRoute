@@ -207,11 +207,13 @@ func (c *Client) request(ctx context.Context, cmd byte, dst Addr) (net.Conn, Add
 	stop := context.AfterFunc(ctx, func() { _ = conn.SetDeadline(time.Unix(1, 0)) })
 	bound, err := c.handshake(conn, cmd, dst)
 	stop()
+	// Cancellation can race the final successful read. Its deadline
+	// callback may already be running, so never hand that socket out.
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		err = ctxErr
+	}
 	if err != nil {
 		conn.Close()
-		if ctx.Err() != nil {
-			err = ctx.Err()
-		}
 		return nil, Addr{}, err
 	}
 	_ = conn.SetDeadline(time.Time{})

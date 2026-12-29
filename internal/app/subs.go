@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"crypto/sha256"
+	"crypto/tls"
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
@@ -15,11 +16,13 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 	"unicode/utf8"
 
 	"github.com/lardan099/hyroute/internal/geodata"
 	"github.com/lardan099/hyroute/internal/hysteria"
+	"github.com/lardan099/hyroute/internal/logx"
 	"github.com/lardan099/hyroute/internal/socks5"
 	"github.com/lardan099/hyroute/internal/store"
 	"github.com/lardan099/hyroute/internal/subfmt"
@@ -155,6 +158,58 @@ func subTunnelClient(tun interface {
 	}}
 }
 
+// A panel may be busy or require a known subscription format. Respect
+// Retry-After, leaving longer waits to a later manual or scheduled update.
+func subRetryDelay(value string, now time.Time) time.Duration {
+	const maxWait = 5 * time.Second
+	if seconds, err := strconv.ParseUint(value, 10, 64); err == nil || errors.Is(err, strconv.ErrRange) {
+		if seconds > uint64(maxWait/time.Second) {
+			return -1
+		}
+		return time.Duration(seconds) * time.Second
+	}
+	if at, err := http.ParseTime(value); err == nil {
+		if at.Sub(now) > maxWait {
+			return -1
+		}
+		return max(0, at.Sub(now))
+	}
+	return time.Second
+}
+
+// A peer may close the connection during TLS or before sending headers.
+// Winsock reports WSAECONNRESET and WSAECONNABORTED as 10054 and 10053.
+func subConnectionClosed(err error) bool {
+	return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
+		errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.ECONNABORTED) ||
+		errors.Is(err, syscall.Errno(10054)) || errors.Is(err, syscall.Errno(10053))
+}
+
+// A malformed redirect, peer error or response line may quote the
+// subscription path even after url.Error has been unwrapped. Only report
+// known failure classes, since this text also goes to the persistent log.
+func subRequestError(err error) error {
+	var cert *tls.CertificateVerificationError
+	var dns *net.DNSError
+	var network net.Error
+	switch {
+	case errors.Is(err, context.Canceled):
+		return context.Canceled
+	case errors.As(err, &network) && network.Timeout():
+		return errors.New("сервер подписки недоступен: истекло время ожидания")
+	case errors.As(err, &cert):
+		return errors.New("сервер подписки недоступен: ошибка проверки сертификата")
+	case errors.As(err, &dns):
+		return errors.New("сервер подписки недоступен: не удалось определить адрес")
+	case subConnectionClosed(err):
+		return errors.New("сервер подписки недоступен: соединение закрыто до ответа")
+	case errors.Is(err, syscall.ECONNREFUSED):
+		return errors.New("сервер подписки недоступен: соединение отклонено")
+	default:
+		return errors.New("сервер подписки недоступен")
+	}
+}
+
 // httpFetch downloads a subscription. HyRoute's own traffic is never
 // routed, so this goes straight to the subscription server (dns: through
 // directTransport, whose OwnDial registers each host it dials, a redirect's
@@ -166,45 +221,79 @@ func (c *Controller) httpFetch(ctx context.Context, rawURL string) (FetchResult,
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
-		return FetchResult{}, err
+		return FetchResult{}, errors.New("некорректная ссылка подписки")
 	}
 	req.Header.Set("User-Agent", "HyRoute/"+c.Version)
 	req.Header.Set("Accept", "text/plain, */*")
 	if c.Device != nil {
 		c.Device(u.Hostname()).setHeaders(req.Header)
 	}
-	resp, err := subClient().Do(req)
+	client := subClient()
+	resp, err := client.Do(req)
 	viaVPN := false
-	if failed := err != nil || resp.StatusCode >= 500; failed && u.Scheme == "https" {
+	// Respect Retry-After before making a request on any other route.
+	wait := err == nil && resp.StatusCode == http.StatusServiceUnavailable && resp.Header.Get("Retry-After") != ""
+	if failed := err != nil || resp.StatusCode >= 500; failed && !wait && u.Scheme == "https" && ctx.Err() == nil {
 		// A panel the network blocks: once more through the main server's
 		// tunnel, as the rule databases do (https only: the VPN server
 		// must not see the token).
 		if tun := c.mainEndpoint(); tun != nil {
-			if r2, err2 := subTunnelClient(tun).Do(req.Clone(ctx)); err2 == nil {
+			tunnel := subTunnelClient(tun)
+			if r2, err2 := tunnel.Do(req.Clone(ctx)); err2 == nil {
 				if resp != nil {
 					resp.Body.Close()
 				}
 				resp, err, viaVPN = r2, nil, true
-			} else if err != nil {
-				err = err2 // both failed: the tunnel's error is as good
+				client = tunnel
+			} else if err != nil && subConnectionClosed(err2) {
+				// Retry on the route that closed before sending headers.
+				// An unrelated tunnel failure cannot invalidate a direct EOF.
+				client, err, viaVPN = tunnel, err2, true
 			}
 		}
 	}
-	if err != nil {
-		// The error text contains the URL: never show it.
-		var ue *url.Error
-		if errors.As(err, &ue) {
-			err = ue.Err
+	busy := err == nil && resp.StatusCode == http.StatusServiceUnavailable
+	if (busy || subConnectionClosed(err)) && u.Scheme == "https" {
+		delay := time.Second
+		if busy {
+			resp.Body.Close()
+			delay = subRetryDelay(resp.Header.Get("Retry-After"), time.Now())
+			if deadline, ok := ctx.Deadline(); delay < 0 || (ok && time.Until(deadline) <= delay) {
+				return FetchResult{}, errors.New("сервер подписки временно недоступен (503). Повторите попытку позже")
+			}
 		}
-		return FetchResult{}, fmt.Errorf("сервер подписки недоступен: %v", err)
+		select {
+		case <-ctx.Done():
+			return FetchResult{}, ctx.Err()
+		case <-time.After(delay):
+		}
+		// Ask for the common link-list format on a fresh connection. Keep
+		// the device identity, tunnel and redirect policy intact.
+		retry := req.Clone(ctx)
+		retry.Header.Set("User-Agent", "v2rayN/HyRoute-"+c.Version+" "+req.UserAgent())
+		tr := client.Transport.(*http.Transport).Clone()
+		tr.DisableKeepAlives = true
+		tr.Protocols = new(http.Protocols)
+		tr.Protocols.SetHTTP1(true)
+		// Clone also copies the ALPN list populated on the first request.
+		// Otherwise TLS can still negotiate h2 for the HTTP/1.1 retry.
+		if tr.TLSClientConfig != nil {
+			tr.TLSClientConfig.NextProtos = []string{"http/1.1"}
+		}
+		client.Transport = tr
+		resp, err = client.Do(retry)
+	}
+	if err != nil {
+		return FetchResult{}, subRequestError(err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return FetchResult{}, fmt.Errorf("сервер подписки ответил %s", resp.Status)
+		status := strings.TrimSpace(fmt.Sprintf("%d %s", resp.StatusCode, http.StatusText(resp.StatusCode)))
+		return FetchResult{}, fmt.Errorf("сервер подписки ответил %s", status)
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxSubBody+1))
 	if err != nil {
-		return FetchResult{}, fmt.Errorf("ответ подписки оборван: %v", err)
+		return FetchResult{}, errors.New("ответ подписки оборван")
 	}
 	if len(body) > maxSubBody {
 		return FetchResult{}, errors.New("ответ подписки больше 5 МБ")
@@ -451,7 +540,11 @@ func (c *Controller) PreviewSubscription(rawURL string) (Preview, error) {
 	}
 	l, err := parseSubscription(res.Body)
 	if err != nil {
-		return Preview{}, previewInfoErr(err, res)
+		// Panels sometimes echo the requested address in a short text
+		// message. A preview is not registered in the main redactor yet.
+		var redactor logx.Redactor
+		redactor.Set(urlSecrets(rawURL)...)
+		return Preview{}, previewInfoErr(errors.New(redactor.Redact(err.Error())), res)
 	}
 	pv := Preview{Report: importReport(l), Token: newID(), Title: res.Title, Count: len(l.Profiles), Ignored: l.Ignored, IgnoredN: l.IgnoredTotal(),
 		Warnings: l.Warnings, Errors: l.Errors, Base64: l.Base64, Format: l.Format, Names: []string{}}
@@ -779,6 +872,7 @@ func (c *Controller) recordSubErrorInfo(id string, err error, userInfo string, a
 func (c *Controller) applyFetched(id string, res FetchResult, rollback bool, tag time.Time) (MergeStats, error) {
 	l, err := parseSubscription(res.Body)
 	if err != nil {
+		err = errors.New(c.Redactor.Redact(err.Error()))
 		c.recordSubErrorInfo(id, err, res.UserInfo, res.At, tag)
 		return MergeStats{}, err
 	}

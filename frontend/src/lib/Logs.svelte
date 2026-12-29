@@ -12,6 +12,7 @@
     gen++;
     lines = [];
     last = 0;
+    error = '';
     poll();
   });
 
@@ -35,8 +36,8 @@
   async function poll() {
     if (polling) return;
     polling = true;
+    const g = gen;
     try {
-      const g = gen;
       const add = (await api.Logs(journal, last)) ?? [];
       if (g !== gen) return;
       if (add.length) {
@@ -48,9 +49,9 @@
           box?.scrollTo({ top: box.scrollHeight });
         }
       }
-      error = '';
+      if (g === gen) error = '';
     } catch (e) {
-      error = errText(e);
+      if (g === gen) error = errText(e);
     } finally {
       polling = false;
     }

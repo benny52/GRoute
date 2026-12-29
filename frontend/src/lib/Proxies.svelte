@@ -313,7 +313,7 @@
 {/if}
 
 <style>
-  .layout { display: grid; gap: 14px; grid-template-columns: minmax(0,1fr); }
+  .layout { display: grid; overflow-wrap: anywhere; gap: 14px; grid-template-columns: minmax(0,1fr); }
   .sub { margin: 4px 0 0; }
   header { align-items: flex-start; }
   .empty { display: flex; gap: 14px; align-items: flex-start; }
@@ -322,10 +322,13 @@
   .proxy { display: grid; gap: 10px; }
   .proxy.off { opacity: 0.65; }
   .top { align-items: center; gap: 12px; }
-  .name { display: flex; align-items: center; gap: 8px; }
+  .name { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .name b { max-width: 100%; }
+  .top .grow { flex-basis: 150px; }
+  header .grow { flex-basis: 210px; }
   .addrs { display: grid; gap: 4px; }
-  .addr { display: flex; align-items: center; gap: 6px; padding: 5px 8px; border-radius: var(--radius-sm); background: var(--surface-2); }
-  .addr code { font-family: var(--mono); font-size: 13px; }
+  .addr { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 5px 8px; border-radius: var(--radius-sm); background: var(--surface-2); }
+  .addr code { flex-basis: 125px; font-family: var(--mono); font-size: 13px; }
   .mini { padding: 3px 8px; font-size: 12px; font-family: var(--mono); background: var(--surface); }
   .danger { color: var(--block); }
   .ed { width: min(620px, 94vw); }

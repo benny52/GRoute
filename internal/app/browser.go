@@ -470,10 +470,7 @@ func (c *Controller) BrowserAdd(e BrowserEdit) (BrowserResult, error) {
 					break
 				}
 			}
-			if mine >= 0 && slices.Contains(cfg.Rules[mine].Domains, p) {
-				res.Same++
-				continue
-			}
+			same := mine >= 0 && slices.Contains(cfg.Rules[mine].Domains, p)
 			moved := false
 			for i := range cfg.Rules {
 				r := &cfg.Rules[i]
@@ -492,6 +489,16 @@ func (c *Controller) BrowserAdd(e BrowserEdit) (BrowserResult, error) {
 				if len(r.Domains) != n {
 					moved, changed = true, true
 				}
+			}
+			// A repeated choice for the whole site supersedes extension
+			// exceptions added for individual hosts since the first choice.
+			if same {
+				if moved {
+					res.Moved++
+				} else {
+					res.Same++
+				}
+				continue
 			}
 			if mine < 0 {
 				at := 0
@@ -515,19 +522,30 @@ func (c *Controller) BrowserAdd(e BrowserEdit) (BrowserResult, error) {
 			}
 		}
 		cfg.Rules = dropEmptyBrowserRules(cfg.Rules)
-		if !changed {
-			return false, nil
+		// Check the active tab too: an exact host rule can take priority
+		// over a site even though its registrable domain looks fine.
+		check := items
+		if page, ok := rules.HostName(e.Page); ok && !slices.Contains(items, page) {
+			for _, p := range items {
+				if browserCatches(p, page) && page != strings.TrimPrefix(p, ".") {
+					check = append(slices.Clone(items), page)
+					break
+				}
+			}
 		}
 		// What the edit could not change: a rule above the extension's.
 		lost := func() (out []BrowserLoss, above string) {
 			out = []BrowserLoss{}
-			for _, p := range items {
+			for _, p := range check {
 				host := strings.TrimPrefix(p, ".")
 				w, _ := rules.Winner(*cfg, rules.Flow{Proc: proc, Proto: 6, Name: host})
 				if w < 0 || !isBrowserRule(cfg.Rules[w]) || cfg.Rules[w].Action != act || cfg.Rules[w].Profile != profile {
 					rule := "«Всё остальное»"
 					if w >= 0 {
 						rule = cfg.Rules[w].Name
+						if rule == "" {
+							rule = "Без названия"
+						}
 						if above == "" && !isBrowserRule(cfg.Rules[w]) {
 							above = rule
 						}
@@ -542,8 +560,9 @@ func (c *Controller) BrowserAdd(e BrowserEdit) (BrowserResult, error) {
 			cfg.Rules = hoistBrowserRules(cfg.Rules)
 			res.Raised = above
 			res.Lost, _ = lost()
+			changed = true
 		}
-		return true, nil
+		return changed, nil
 	})
 	if err != nil {
 		return BrowserResult{}, err

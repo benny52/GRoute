@@ -178,7 +178,7 @@
         </span>{/if}
         <div class="grow info">
           <div class="name-line">
-            <span class="name ellipsis">{hide(g.name)}</span>
+            <span class="name ellipsis" title={hide(g.name)}>{hide(g.name)}</span>
             <span class="badge">{strategyLabel[g.strategy]}</span>
             {#if g.switchAfterErrors}<span class="badge">после {g.switchAfterErrors} ошибок</span>{/if}
           </div>
@@ -268,21 +268,22 @@
 {/if}
 
 <style>
+  .groups, .grp, .info { grid-template-columns: minmax(0, 1fr); }
   .groups { display: grid; gap: 12px; }
   .top { align-items: flex-start; gap: 12px; }
   .sub { margin: 0; }
   .grp { display: grid; gap: 8px; padding: 12px 14px; }
   .grp.main { border-color: color-mix(in srgb, var(--accent) 55%, var(--border)); }
   .head { gap: 12px; align-items: center; flex-wrap: wrap; }
-  .info { display: grid; gap: 3px; min-width: 0; }
+  .info { display: grid; gap: 3px; min-width: 0; flex-basis: 150px; }
   .name-line { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; }
-  .name { font-weight: 650; font-size: 14.5px; }
+  .name { max-width: 100%; font-weight: 650; font-size: 14.5px; }
   .star { color: var(--warn); }
   .star :global(svg) { fill: currentColor; }
   .acts { display: flex; }
   .danger { color: var(--block); }
   .members { display: flex; flex-wrap: wrap; gap: 6px; }
-  .chip { display: inline-flex; align-items: center; gap: 6px; max-width: 320px; padding: 3px 10px 3px 4px; border-radius: 999px; background: var(--surface-2); border: 1px solid var(--border); font-size: 13px; }
+  .chip { display: inline-flex; align-items: center; gap: 6px; max-width: min(320px, 100%); padding: 3px 10px 3px 4px; border-radius: 999px; background: var(--surface-2); border: 1px solid var(--border); font-size: 13px; }
   .chip.cur { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
   .chip .n { width: 18px; height: 18px; border-radius: 50%; display: grid; place-items: center; font-size: 11px; background: var(--accent-soft); color: var(--accent); flex: none; }
   .chip .d { color: var(--muted); font-size: 12px; white-space: nowrap; }

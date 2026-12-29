@@ -352,11 +352,12 @@
 
 <style>
   .wrap { display: flex; flex-direction: column; flex: 1; min-height: 0; gap: 10px; }
-  .toolbar input { max-width: 420px; }
-  .table { flex: 1; min-height: 0; overflow: auto; padding: 0; border-radius: var(--radius); outline: none; }
+  .toolbar input.grow { max-width: 420px; flex-basis: 190px; }
+  .table { flex: 1; min-height: 140px; overflow: auto; padding: 0; border-radius: var(--radius); outline: none; }
   table { font-size: 12.5px; }
   th {
     position: sticky;
+    z-index: 1;
     top: 0;
     background: var(--panel-2);
     text-align: left;
@@ -387,7 +388,11 @@
   .facts { display: grid; gap: 2px; color: var(--muted); margin-top: 4px; }
   .sub { margin: 4px 0 0; }
   .dbtns { display: flex; gap: 6px; align-items: center; margin: -6px -8px 0 auto; }
-  .act { width: 30px; padding: 0 4px; text-align: center; }
+  /* Reach the row menu without scrolling past the process and route. */
+  .act { position: sticky; right: 0; width: 30px; padding: 0 4px; text-align: center; box-shadow: -1px 0 var(--border); }
+  th.act { z-index: 2; }
+  td.act { background: var(--surface); }
+  tr.closed td.act { opacity: 1; }
   .more { width: 24px; height: 22px; padding: 0; opacity: 0.55; }
   tr:hover .more,
   tr.sel .more { opacity: 1; }

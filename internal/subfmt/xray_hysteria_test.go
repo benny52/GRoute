@@ -3,10 +3,48 @@ package subfmt
 import (
 	"strings"
 	"testing"
+
+	"github.com/lardan099/hyroute/internal/hysteria"
 )
 
 const xrayHy2 = `{"tag":"hy-out","protocol":"hysteria","settings":{"version":2,"address":"node.example","port":443},"streamSettings":{"network":"hysteria","security":"tls","hysteriaSettings":{"version":2,"auth":"demo:pass/@","udpIdleTimeout":60},"tlsSettings":{"serverName":"sni.example","alpn":["h3"],"pinnedPeerCertSha256":"` + demoPin + `"},"finalmask":{"udp":[{"type":"salamander","settings":{"password":"demo/obfs"}}]}}}`
 const demoPin = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
+func TestXrayHysteriaGecko(t *testing.T) {
+	for _, tt := range []struct {
+		mask, size, kind string
+		low, high        int
+	}{
+		{"salamander", "900", "gecko", 900, 900},
+		{"salamander", `"1100-600"`, "gecko", 600, 1100},
+		{"gecko", `"600-1100"`, "gecko", 600, 1100},
+		{"gecko", "null", "gecko", 0, 0},
+		{"salamander", "0", "salamander", 0, 0},
+		{"salamander", `"0-3000"`, "", 0, 0},
+		{"gecko", "-1", "", 0, 0},
+	} {
+		t.Run(tt.mask+tt.size, func(t *testing.T) {
+			mask := `{"type":"` + tt.mask + `","settings":{"password":"demo/obfs","packetSize":` + tt.size + `}},{"type":"udphop","settings":{"mode":"intervalRemote","interval":"6-10","remotePorts":"20000-20100"}}`
+			ob := strings.Replace(xrayHy2, `{"type":"salamander","settings":{"password":"demo/obfs"}}`, mask, 1)
+			r, _ := Convert([]byte(`{"outbounds":[` + ob + `]}`))
+			if tt.kind == "" {
+				if len(r.Links) != 0 || len(r.Skipped) != 1 || len(r.Errors) != 1 {
+					t.Fatal("invalid packet size accepted or not diagnosed")
+				}
+				return
+			}
+			if len(r.Links) != 1 || len(r.Warnings) != 0 || len(r.Errors) != 0 {
+				t.Fatal("supported Xray UDP mask rejected")
+			}
+			p, warnings, err := hysteria.ParseURI(r.Links[0])
+			if err != nil || len(warnings) > 0 || p.Ports != "20000-20100" || !p.PinServerIP || p.TLS.PinSHA256 != demoPin || p.TLS.SNI != "sni.example" ||
+				p.Hop != (hysteria.Hop{MinInterval: "6s", MaxInterval: "10s"}) ||
+				p.Obfs != (hysteria.Obfs{Type: tt.kind, Password: "demo/obfs", MinPacketSize: tt.low, MaxPacketSize: tt.high}) {
+				t.Fatal("Xray conversion lost the mask, TLS settings or port hopping settings")
+			}
+		})
+	}
+}
 
 func TestXrayHysteria2PanelAndBalancer(t *testing.T) {
 	second := strings.Replace(xrayHy2, "node.example", "second.example", 1)

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -165,9 +166,14 @@ func TestExportImport(t *testing.T) {
 	// A huge history: the oldest days are left out, and said.
 	exportLimit = len(raw) - 100
 	defer func() { exportLimit = MaxExport }()
-	raw2, d2, _, err := src.c.Export(src.clk.now())
-	oldest := "без дней до " + ruDate(addDays(dayOf(t0), -5))
-	if err != nil || len(raw2) > exportLimit || !strings.Contains(d2, oldest+": слишком много данных") {
+	raw2, d2, cut, err := src.c.Export(src.clk.now())
+	var partial envelope
+	if err := json.Unmarshal(raw2, &partial); err != nil {
+		t.Fatal(err)
+	}
+	omitted := len(env.Files) - len(partial.Files)
+	warning := "не включено " + strconv.Itoa(omitted) + " " + plural(omitted, "файл", "файла", "файлов") + " статистики: слишком много данных"
+	if err != nil || !cut || omitted <= 0 || len(raw2) > exportLimit || !strings.Contains(d2, warning) {
 		t.Fatalf("%d %q %v", len(raw2), d2, err)
 	}
 	exportLimit = MaxExport
@@ -194,5 +200,45 @@ func TestSummary(t *testing.T) {
 	history(t, r)
 	if d, empty := r.c.Summary(t0); empty || !strings.HasPrefix(d, "с 05.03.2026 · 7 дней") {
 		t.Fatalf("%q %v", d, empty)
+	}
+}
+
+// A monthly file can fill the limit before any of the newer daily files
+// are considered. The warning must not describe the omitted data as
+// exclusively older than a date.
+func TestExportCutDuringMonths(t *testing.T) {
+	r := newRig(t)
+	first := "month-2026-03"
+	second := "month-2026-04"
+	day := "day-" + dayOf(t0)
+	m := func(month, date string) []byte {
+		f := &File{V: 1, Month: month, Days: []string{date}, Total: Counters{TC: 42},
+			Apps: []Row{{Key: strings.Repeat("a", 256) + ".exe", Counters: Counters{TC: 42}}}}
+		b, err := f.marshal()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	b := m("2026-03", "2026-03-05")
+	r.files.put(first, b)
+	r.files.put(second, m("2026-04", "2026-04-06"))
+	r.files.put(day, validFile(t, day, Counters{TC: 7}))
+	oldLimit := exportLimit
+	exportLimit = len(b) + 128
+	t.Cleanup(func() { exportLimit = oldLimit })
+	raw, detail, cut, err := r.c.Export(t0)
+	if err != nil || !cut || len(raw) > exportLimit {
+		t.Fatalf("len=%d limit=%d cut=%v err=%v", len(raw), exportLimit, cut, err)
+	}
+	var env envelope
+	if err := json.Unmarshal(raw, &env); err != nil {
+		t.Fatal(err)
+	}
+	if len(env.Files) != 1 || env.Files[first] == nil {
+		t.Fatalf("expected oldest month only, got %v", env.Files)
+	}
+	if !strings.Contains(detail, "не включено 2 файла статистики") || strings.Contains(detail, "без дней до") {
+		t.Fatalf("misleading omission detail: %q", detail)
 	}
 }

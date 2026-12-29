@@ -151,6 +151,9 @@ type Core struct {
 	Tunnels Tunnels
 	// Inject sends a packet (the platform picks the handle).
 	Inject func(pkt []byte, addr *divert.Address)
+	// directUDP forwards a whole datagram on Wintun, preserving the
+	// owner checked for this packet (zero for untracked exclusions).
+	directUDP func(*packet.Packet, uint32)
 	// OwnerFallback asks the OS connection tables (IP Helper).
 	OwnerFallback func(proto uint8, local, remote netip.AddrPort) (uint32, bool)
 	// TCPTable reads the OS table of TCP connections (IP Helper), listening
@@ -185,6 +188,7 @@ type Core struct {
 	tcp      map[nat.FlowKey]*tcpFlow
 	udp      map[nat.FlowKey]*udpFlow
 	sessions map[sessKey]*udpSession
+	udpReady atomic.Uint64 // a routing endpoint reported UDP available
 	pending  map[pendKey]*pendingFlow
 	rejected map[nat.FlowKey]time.Time     // refused SYNs, until
 	gone     map[nat.FlowKey]time.Time     // reset flows the app may still use (expired reflected, untracked), until
@@ -220,11 +224,15 @@ type udpFlow struct {
 	rec *flows.Record
 	// route is set before the flow is in c.udp and never after: the
 	// packet loop reads it without c.mu.
-	route   rules.Action
-	profile string
-	last    time.Time
-	sub     rules.Subject // for a new decision when the profile cannot carry it (udpRetarget)
-	checked time.Time     // last udpRetarget
+	route         rules.Action
+	profile       string
+	last          time.Time
+	sub           rules.Subject // for a new decision when the profile cannot carry it (udpRetarget)
+	checked       time.Time     // last udpRetarget
+	readyAtCheck  uint64        // udpReady at that check
+	group         string
+	hasFallback   bool   // has a group or an explicit fallback
+	healthAtCheck uint64 // combined probe, penalty and UDP-ready events
 	// refused: a Tunnel flow recorded as refused, its tunnel down; set
 	// back to "tunneled" once the tunnel carries it.
 	refused atomic.Bool
@@ -317,7 +325,7 @@ func (c *Core) Close() {
 	c.stopOnce.Do(func() { close(c.stop) })
 	c.mu.Lock()
 	sess := c.sessions
-	c.sessions = map[sessKey]*udpSession{}
+	c.sessions = nil // udpSend cannot start another association after Close
 	c.mu.Unlock()
 	for _, s := range sess {
 		s.close()
@@ -537,7 +545,7 @@ func (c *Core) tcpOut(p *packet.Packet, addr *divert.Address) {
 		c.untrackedOut(p, addr, key, now)
 		return
 	}
-	c.newFlow(p, addr, packet.ProtoTCP, key, false)
+	c.newFlow(p, addr, packet.ProtoTCP, key, nil)
 }
 
 // untrackedOut handles a segment (not a SYN) of a connection the engine
@@ -681,8 +689,21 @@ func (c *Core) udpRoute(p *packet.Packet, addr *divert.Address) {
 	now := time.Now()
 	c.mu.Lock()
 	uf := c.udp[key]
+	// Publishing the decision does not mean the owner worker has sent
+	// the first datagram or drained the packets that followed it.
+	if c.pending[pendKey{packet.ProtoUDP, key}] != nil {
+		c.mu.Unlock()
+		c.newFlow(p, addr, packet.ProtoUDP, key, nil)
+		return
+	}
+	var checkHealth bool
 	if uf != nil {
 		uf.last = now
+		if uf.hasFallback && c.Groups != nil {
+			version := c.Groups.UDPHealthVersion() + c.udpReady.Load()
+			checkHealth = version != uf.healthAtCheck
+			uf.healthAtCheck = version
+		}
 	}
 	c.mu.Unlock()
 	// Wintun has no socket-close events. A different program can reuse the
@@ -701,56 +722,72 @@ func (c *Core) udpRoute(p *packet.Packet, addr *divert.Address) {
 	}
 	if uf == nil {
 		if c.excluded(p.DstIP()) {
-			c.injectDirect(p, addr)
+			c.injectDirect(p, addr, 0)
 			return
 		}
-		c.newFlow(p, addr, packet.ProtoUDP, key, sniff.IsUTPSyn(p.Payload()))
+		c.newFlow(p, addr, packet.ProtoUDP, key, nil)
 		return
 	}
-	if uf.route == rules.Tunnel && !c.usable(uf.profile, true) && c.retargetDue(uf, now) && c.udpRetarget(uf, key) {
-		// The flow's profile stopped (the rules moved on) or is down while
-		// another server of its rule is up: the flow is decided again, as
-		// a new one would be, instead of dropping its datagrams for as
-		// long as the socket keeps sending.
+	if uf.route == rules.Tunnel && c.udpRetarget(uf, key, now, checkHealth) {
+		// Decide again as for a new flow, even if the application keeps
+		// sending on the same socket.
 		c.mu.Lock()
 		if c.udp[key] == uf {
 			delete(c.udp, key)
 		}
 		c.mu.Unlock()
 		c.Flows.Close(uf.rec, now)
-		c.newFlow(p, addr, packet.ProtoUDP, key, uf.sub.BitTorrent)
+		c.newFlow(p, addr, packet.ProtoUDP, key, uf)
 		return
 	}
 	c.udpApply(uf, p, addr, key)
 }
 
-// retargetDue limits udpRetarget to once per retargetEvery for a flow:
-// while its tunnel is down, every datagram would evaluate the rules.
+// UDPReady lets a socket stuck on an unavailable tunnel try a newly
+// connected server on its next datagram. Healthy flows stay where they are.
+func (c *Core) UDPReady() { c.udpReady.Add(1) }
+
+// While a tunnel is down, evaluate the rules at most once per interval
+// for this flow, unless a server has come up since the previous check.
 func (c *Core) retargetDue(uf *udpFlow, now time.Time) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if now.Sub(uf.checked) < retargetEvery {
+	ready := c.udpReady.Load()
+	if now.Sub(uf.checked) < retargetEvery && uf.readyAtCheck == ready {
 		return false
 	}
-	uf.checked = now
+	uf.checked, uf.readyAtCheck = now, ready
 	return true
 }
 
-// udpRetarget reports whether a new decision would move the Tunnel flow
-// uf, whose profile cannot carry UDP now, elsewhere: to another route, or
-// to a fallback profile that is up.
-func (c *Core) udpRetarget(uf *udpFlow, key nat.FlowKey) bool {
+// udpRetarget checks an unavailable tunnel on the retry interval, or
+// a still connected tunnel when a health event may have changed the pick.
+func (c *Core) udpRetarget(uf *udpFlow, key nat.FlowKey, now time.Time, checkHealth bool) bool {
+	connected := c.usable(uf.profile, true)
+	if connected {
+		if !checkHealth || c.Groups.UDPHealthy(uf.group, uf.profile) {
+			return false
+		}
+	} else if !c.retargetDue(uf, now) {
+		return false
+	}
 	set := c.Rules.Load()
 	res := set.EvaluateSites(uf.sub, c.packetSites(set, packet.ProtoUDP, key.Dst))
 	if res.NeedsDomain {
 		// As in applyUDP: the domain of a UDP flow never shows up later.
 		if c.Opt.BlockQUIC && key.Dst.Port() == 443 {
-			return true
+			return !connected
 		}
 		res = set.EvaluateNoDomain(uf.sub)
 	}
 	// Only a question: newFlow picks (and commits) when it moves.
 	res = c.peek(res, true, c.hint(res, uf.sub.Proc, "", key.Dst.Addr()))
+	if connected {
+		// A probe alone must never send a busy socket direct (e.g. its DNS
+		// entry expired), or bounce it between equally degraded members.
+		return res.Action == rules.Tunnel && res.Profile != uf.profile &&
+			c.usable(res.Profile, true) && c.Groups.UDPHealthy(res.Group, res.Profile)
+	}
 	return res.Action != rules.Tunnel || res.Profile != uf.profile
 }
 
@@ -758,7 +795,7 @@ func (c *Core) udpApply(uf *udpFlow, p *packet.Packet, addr *divert.Address, key
 	switch uf.route {
 	case rules.Direct:
 		uf.rec.Sent.Add(int64(len(p.Payload())))
-		c.injectDirect(p, addr)
+		c.injectDirect(p, addr, uf.rec.PID)
 	case rules.Block:
 	case rules.Tunnel:
 		if uf.refused.Load() {
@@ -772,7 +809,7 @@ func (c *Core) udpApply(uf *udpFlow, p *packet.Packet, addr *divert.Address, key
 
 // newFlow attributes the flow and decides, parking the first packets while
 // the owner is unknown.
-func (c *Core) newFlow(p *packet.Packet, addr *divert.Address, proto uint8, key nat.FlowKey, bitTorrent bool) {
+func (c *Core) newFlow(p *packet.Packet, addr *divert.Address, proto uint8, key nat.FlowKey, prior *udpFlow) {
 	pk := pendKey{proto, key}
 	size, orig := pendSize(p)
 	c.mu.Lock()
@@ -790,6 +827,16 @@ func (c *Core) newFlow(p *packet.Packet, addr *divert.Address, proto uint8, key 
 		c.mu.Unlock()
 		return
 	}
+	// Another packet may have finished the same lookup since udpRoute
+	// saw no flow. Reuse its decision instead of replacing a live record.
+	if proto == packet.ProtoUDP {
+		if uf := c.udp[key]; uf != nil {
+			c.mu.Unlock()
+			// Its owner may have changed too, particularly on Wintun.
+			c.udpRoute(p, addr)
+			return
+		}
+	}
 	pid, ok := c.Conns.Lookup(attrib.Key5{Proto: proto, Local: key.Src, Remote: key.Dst})
 	if ok && proto == packet.ProtoUDP {
 		// DNS goroutines route datagrams too (udpRoute): one of the same
@@ -800,13 +847,13 @@ func (c *Core) newFlow(p *packet.Packet, addr *divert.Address, proto uint8, key 
 		c.pending[pk] = pf
 		c.mu.Unlock()
 		defer c.dropParked(pk, pf) // after a panic too
-		c.decide(p, addr, proto, key, pid, true, "packet", bitTorrent)
+		c.decide(p, addr, proto, key, pid, true, "packet", prior)
 		c.unpark(pk, pf, 0)
 		return
 	}
 	if ok {
 		c.mu.Unlock()
-		c.decide(p, addr, proto, key, pid, true, "packet", bitTorrent)
+		c.decide(p, addr, proto, key, pid, true, "packet", nil)
 		return
 	}
 	parked := false
@@ -818,6 +865,13 @@ func (c *Core) newFlow(p *packet.Packet, addr *divert.Address, proto uint8, key 
 		}
 	}
 	if !parked {
+		if proto == packet.ProtoUDP {
+			// The synchronous owner lookup can take time too. Reserve
+			// only the key; later packets still obey both queue limits.
+			pf := &pendingFlow{}
+			c.pending[pk] = pf
+			defer c.unpark(pk, pf, 0)
+		}
 		c.mu.Unlock()
 		c.PendingFull.Add(1)
 		// No room to wait for the SOCKET event: ask the OS tables at once,
@@ -829,7 +883,7 @@ func (c *Core) newFlow(p *packet.Packet, addr *divert.Address, proto uint8, key 
 				stage = "iphelper"
 			}
 		}
-		c.decide(p, addr, proto, key, pid, ok, stage, bitTorrent)
+		c.decide(p, addr, proto, key, pid, ok, stage, prior)
 		return
 	}
 	pf := &pendingFlow{pkts: []pendingPkt{{append([]byte(nil), p.Buf...), *addr, orig}}, bytes: size}
@@ -852,7 +906,7 @@ func (c *Core) newFlow(p *packet.Packet, addr *divert.Address, proto uint8, key 
 			if first.orig != nil {
 				fp.Orig = first.orig
 			}
-			c.decide(&fp, &first.addr, proto, key, pid, ok, stage, bitTorrent)
+			c.decide(&fp, &first.addr, proto, key, pid, ok, stage, prior)
 		}
 		c.unpark(pk, pf, 1)
 	}()
@@ -872,21 +926,32 @@ func (c *Core) dropParkedLocked(pk pendKey, pf *pendingFlow) {
 	}
 }
 
-// unpark ends the parked flow pf once its decision is in and replays the
-// packets that waited, from pf.pkts[from], through the normal path (the
-// tables are populated now).
+// unpark replays packets after the owner decision. For UDP keep the
+// reservation until the last send finishes. New arrivals append under mu;
+// the original batch limits bound both the work and the memory retained.
 func (c *Core) unpark(pk pendKey, pf *pendingFlow, from int) {
 	c.mu.Lock()
+	if pk.proto == packet.ProtoUDP {
+		for from < len(pf.pkts) {
+			uf := c.udp[pk.key]
+			if uf == nil {
+				break // failed lookup or flow closed during replay
+			}
+			pp := pf.pkts[from]
+			from++
+			uf.last = time.Now()
+			c.mu.Unlock()
+			c.replayWhole(&pp, uf, pk.key)
+			c.mu.Lock()
+		}
+	}
 	rest := pf.pkts[from:]
 	c.dropParkedLocked(pk, pf)
 	c.mu.Unlock()
+	if pk.proto == packet.ProtoUDP {
+		return
+	}
 	for i := range rest {
-		if rest[i].orig != nil {
-			// A reassembled datagram is not fragment-shaped:
-			// HandlePacket would lose its originals.
-			c.replayWhole(&rest[i])
-			continue
-		}
 		c.HandlePacket(rest[i].raw, &rest[i].addr)
 	}
 }
@@ -918,10 +983,15 @@ func (c *Core) waitOwner(proto uint8, key nat.FlowKey) (uint32, bool, string) {
 	}
 }
 
-func (c *Core) decide(p *packet.Packet, addr *divert.Address, proto uint8, key nat.FlowKey, pid uint32, known bool, stage string, bitTorrent bool) {
+func (c *Core) decide(p *packet.Packet, addr *divert.Address, proto uint8, key nat.FlowKey, pid uint32, known bool, stage string, prior *udpFlow) {
 	var proc *procinfo.Info
 	if known {
 		proc = c.Procs.Get(pid)
+	} else if prior != nil && !c.Opt.WindowsTUN && prior.sub.Proc != nil && stage != "stopped" {
+		// Same UDP flow, new route. A missed owner lookup must not lose
+		// the application rule. Always prefer a newly identified owner.
+		pid, known, proc = prior.rec.PID, true, prior.sub.Proc
+		stage = prior.rec.View(time.Now()).Attrib
 	} else {
 		c.Unknown.Add(1)
 	}
@@ -930,7 +1000,12 @@ func (c *Core) decide(p *packet.Packet, addr *divert.Address, proto uint8, key n
 		rec.Process, rec.Path = proc.Name, proc.Path
 		rec.Parents = parentChain(proc) // conn-rules
 	}
-	sub := rules.Subject{BitTorrent: bitTorrent, Proc: proc, Proto: proto, Dst: key.Dst}
+	sub := rules.Subject{Proc: proc, Proto: proto, Dst: key.Dst}
+	if proto == packet.ProtoUDP {
+		// The uTP SYN need not be repeated when a flow switches servers.
+		// Never transfer its classification to a different process.
+		sub.BitTorrent = sniff.IsUTPSyn(p.Payload()) || prior != nil && prior.rec.PID == pid && prior.sub.BitTorrent
+	}
 	set := c.Rules.Load()
 	unknownOwner := c.tunUnknownOwner(pid, known, proc)
 	if !unknownOwner && proto == packet.ProtoTCP && key.Dst.Port() == 53 && c.dnsTCP(p, addr, key, pid, known, proc, rec) {
@@ -1192,6 +1267,8 @@ func (c *Core) applyUDP(p *packet.Packet, addr *divert.Address, key nat.FlowKey,
 		}
 	}
 	uf.route, uf.profile = res.Action, res.Profile
+	uf.group = res.Group
+	uf.hasFallback = res.Action == rules.Tunnel && (res.Group != "" || len(res.Fallback) > 0)
 	switch res.Action {
 	case rules.Direct:
 		rec.Recv.Store(-1)

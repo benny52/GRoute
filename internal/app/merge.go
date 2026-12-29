@@ -1,6 +1,7 @@
 package app
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 
@@ -23,6 +24,11 @@ type MergeStats struct {
 func connKey(p hysteria.Profile) string {
 	p.Name, p.ID, p.Source, p.Missing = "", "", "", false
 	p.Ports = hysteria.NormalizePorts(p.Ports)
+	// The standard share link omits the Gecko sizes carried by 3x-ui.
+	// Keep the export format intact, but distinguish both masks on import.
+	if strings.EqualFold(p.Obfs.Type, "gecko") {
+		return fmt.Sprintf("%s\x00gecko:%d-%d", p.URI(), p.Obfs.MinPacketSize, p.Obfs.MaxPacketSize)
+	}
 	return p.URI()
 }
 
@@ -150,10 +156,9 @@ func mergeSubscription(list []hysteria.Profile, source string, fresh []hysteria.
 // in the editor, and an update must neither undo them nor restart the
 // server's Hysteria over them. The rest is the subscription's data.
 //
-// The hop interval is the link's when it carries one (mportHopInt, which
-// the parser takes only from 5 to 3600 seconds): the panel's value, and
-// its corrections, replace the intervals set in the editor. A link
-// without one keeps the server's, whoever set it.
+// Explicit intervals (mportHopInt or an Xray range) and Gecko packet
+// sizes replace the editor's values. Otherwise keep local settings
+// when the obfuscation type is unchanged.
 //
 // Of a VLESS server, or a server whose protocol changed, only IP pinning
 // is the user's: the rest of the editor's Hysteria settings mean nothing
@@ -164,12 +169,12 @@ func keepLocal(fresh, old hysteria.Profile) hysteria.Profile {
 		return fresh
 	}
 	hop := old.Hop
-	if fresh.Hop.Interval != "" {
-		hop = hysteria.Hop{Interval: fresh.Hop.Interval}
+	if fresh.Hop != (hysteria.Hop{}) {
+		hop = fresh.Hop
 	}
 	fresh.Bandwidth, fresh.Hop, fresh.Congestion, fresh.QUIC = old.Bandwidth, hop, old.Congestion, old.QUIC
 	fresh.FastOpen, fresh.PinServerIP, fresh.TLS.CA = old.FastOpen, old.PinServerIP, old.TLS.CA
-	if fresh.Obfs.Type == old.Obfs.Type {
+	if fresh.Obfs.Type == old.Obfs.Type && fresh.Obfs.MinPacketSize == 0 && fresh.Obfs.MaxPacketSize == 0 {
 		fresh.Obfs.MinPacketSize, fresh.Obfs.MaxPacketSize = old.Obfs.MinPacketSize, old.Obfs.MaxPacketSize
 	}
 	return fresh

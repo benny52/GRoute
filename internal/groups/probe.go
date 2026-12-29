@@ -103,13 +103,17 @@ func (p *Prober) Run(ctx context.Context) {
 						p.Log.Error("server group probe panicked", "panic", r)
 					}
 				}()
+				report := p.RT.BeginProbeFor(m, rawURL)
+				if report == nil {
+					return
+				}
 				rtt, err := ProbeOnce(ctx, func(c context.Context, dst socks5.Addr) (net.Conn, error) {
 					return p.Dial(c, m, dst)
 				}, rawURL, p.TLS)
 				if ctx.Err() != nil || errors.Is(err, ErrCanceled) || errors.Is(err, ErrNotRunning) {
 					return
 				}
-				p.RT.NoteProbe(m, rtt, err)
+				report(rtt, err)
 			}()
 		}
 		select {

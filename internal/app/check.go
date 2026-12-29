@@ -18,6 +18,7 @@ import (
 
 	"golang.org/x/net/dns/dnsmessage"
 
+	"github.com/lardan099/hyroute/internal/groups"
 	"github.com/lardan099/hyroute/internal/hysteria"
 	"github.com/lardan099/hyroute/internal/session"
 	"github.com/lardan099/hyroute/internal/socks5"
@@ -138,9 +139,6 @@ func (c *Controller) checkProfile(ctx context.Context, id string, pool *checkPoo
 		ep, release = c.acquire(p)
 	}
 	defer release()
-	if ep == nil {
-		return res, errors.New("сервер не запустился")
-	}
 
 	// 1. Hysteria (Xray for VLESS) connects. Xray is up once a request
 	// went through the server, and the first may take a few tries.
@@ -325,13 +323,25 @@ func (c *Controller) acquireBatch(ctx context.Context, p hysteria.Profile, pool 
 	}
 }
 
+var errCheckStopped = errors.New("проверка прервана при отключении")
+
 func waitConnected(ctx context.Context, ep *tunnels.Endpoint, timeout time.Duration, core string) (hysteria.Status, error) {
+	if ep == nil {
+		return hysteria.Status{}, errCheckStopped
+	}
 	deadline := time.Now().Add(timeout)
 	tick := time.NewTicker(100 * time.Millisecond)
 	defer tick.Stop()
 	for {
 		st := ep.Status()
+		select {
+		case <-ep.Stopping():
+			return st, errCheckStopped
+		default:
+		}
 		switch {
+		case ctx.Err() != nil:
+			return st, ctx.Err()
 		case st.State == hysteria.Connected:
 			return st, nil
 		case st.State == hysteria.Failed && st.Message != "":
@@ -339,6 +349,9 @@ func waitConnected(ctx context.Context, ep *tunnels.Endpoint, timeout time.Durat
 		case time.Now().After(deadline):
 			if st.Message != "" {
 				return st, errors.New(st.Message)
+			}
+			if core == "" {
+				return st, groups.Errorf("%s: сервер не ответил за %d с", ep.Profile.EngineName(), int(timeout.Seconds()))
 			}
 			if core != "Hysteria" {
 				return st, fmt.Errorf("%s: сервер не ответил за %d с", core, int(timeout.Seconds()))
@@ -348,6 +361,8 @@ func waitConnected(ctx context.Context, ep *tunnels.Endpoint, timeout time.Durat
 		select {
 		case <-ctx.Done():
 			return st, ctx.Err()
+		case <-ep.Stopping():
+			return st, errCheckStopped
 		case <-tick.C:
 		}
 	}
@@ -392,13 +407,20 @@ func externalIP(ctx context.Context, cl *http.Client) (string, *url.URL, error) 
 			last = err
 			continue
 		}
-		b, _ := io.ReadAll(io.LimitReader(resp.Body, 256))
+		// A prefix cut off by a failed read or by the size limit can
+		// itself parse as an IP. Only trust the complete response.
+		const limit = 256
+		b, readErr := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			last = fmt.Errorf("%s ответил %s", u, resp.Status)
+			continue
+		}
 		ip := strings.TrimSpace(string(b))
-		if _, err := netip.ParseAddr(ip); resp.StatusCode == 200 && err == nil {
+		if _, err := netip.ParseAddr(ip); readErr == nil && len(b) <= limit && err == nil {
 			return ip, resp.Request.URL, nil
 		}
-		last = fmt.Errorf("%s ответил %s", u, resp.Status)
+		last = fmt.Errorf("%s не вернул корректный IP-адрес", u)
 	}
 	return "", nil, fmt.Errorf("HTTPS через туннель не прошёл: %v", last)
 }
@@ -452,14 +474,22 @@ func udpProbe(parent context.Context, ep *tunnels.Endpoint) error {
 	go func() {
 		buf := make([]byte, 2048)
 		for {
-			n, _, err := a.ReadFrom(buf)
+			n, from, err := a.ReadFrom(buf)
 			if err != nil {
 				done <- err
 				return
 			}
-			var m dnsmessage.Message
-			if m.Unpack(buf[:n]) == nil && m.ID == id {
-				done <- nil
+			// The relay can deliver datagrams from several peers. Check
+			// the endpoint as well as the DNS transaction and question.
+			ip := from.IP
+			if from.Host != "" {
+				ip, _ = netip.ParseAddr(from.Host)
+			}
+			if from.Port != dst.Port || ip.Unmap() != dst.IP.Unmap() {
+				continue
+			}
+			if match, replyErr := checkDNSReply(buf[:n], id, msg.Questions[0]); match {
+				done <- replyErr
 				return
 			}
 		}
@@ -473,11 +503,24 @@ func udpProbe(parent context.Context, ep *tunnels.Endpoint) error {
 			return ctx.Err()
 		case err := <-done:
 			if err != nil {
-				return fmt.Errorf("ответ не получен: %v", err)
+				return fmt.Errorf("проверка UDP: %w", err)
 			}
 			return nil
 		case <-time.After(2 * time.Second):
 		}
 	}
-	return errors.New("ответа на DNS-запрос через UDP нет за 6 с: UDP через сервер не проходит")
+	return errors.New("нет ответа от DNS 1.1.1.1 по UDP за 6 с")
+}
+
+// An echoed request or unrelated packet is not proof of a DNS round trip.
+func checkDNSReply(data []byte, id uint16, question dnsmessage.Question) (bool, error) {
+	var m dnsmessage.Message
+	if m.Unpack(data) != nil || m.ID != id || !m.Response || m.OpCode != 0 ||
+		len(m.Questions) != 1 || m.Questions[0] != question {
+		return false, nil
+	}
+	if m.RCode != dnsmessage.RCodeSuccess {
+		return true, fmt.Errorf("UDP-ответ получен, ошибка DNS %s", m.RCode)
+	}
+	return true, nil
 }

@@ -92,8 +92,7 @@
 
   // The plan follows every change of the choice (debounced).
   let seq = 0;
-  async function requestPlan(s: Record<string, 'replace' | 'add'>) {
-    const n = ++seq;
+  async function requestPlan(s: Record<string, 'replace' | 'add'>, n = ++seq) {
     try {
       const p = await api.PlanBackup(token, { sections: s });
       if (n === seq) {
@@ -110,8 +109,12 @@
   $effect(() => {
     if (step !== 'choose') return;
     const s = JSON.stringify(sections);
+    // Invalidate the in-flight request when the choice changes, not when
+    // the debounced request starts. Its response must not enable Restore.
+    const n = ++seq;
     plan = null;
-    const t = setTimeout(() => requestPlan(JSON.parse(s)), 150);
+    planError = '';
+    const t = setTimeout(() => requestPlan(JSON.parse(s), n), 150);
     return () => clearTimeout(t);
   });
 

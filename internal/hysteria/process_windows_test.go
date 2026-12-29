@@ -1,7 +1,9 @@
 package hysteria
 
 import (
+	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -9,6 +11,20 @@ import (
 
 	"golang.org/x/sys/windows"
 )
+
+func TestRelayVerifiesWindowsOwner(t *testing.T) {
+	sock, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sock.Close()
+	src := sock.LocalAddr().(*net.UDPAddr).AddrPort()
+	self := execProcess{cmd: &exec.Cmd{Process: &os.Process{Pid: os.Getpid()}}}
+	other := execProcess{cmd: &exec.Cmd{Process: &os.Process{Pid: os.Getpid() + 1}}}
+	if !self.ownsUDP(src) || other.ownsUDP(src) {
+		t.Fatal("only the child that owns the UDP socket may use the relay")
+	}
+}
 
 // Until Hysteria has read its config, the file in the user's RunDir can be
 // read but not rewritten, replaced or deleted by the user's other programs.

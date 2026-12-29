@@ -28,8 +28,10 @@ type Link struct {
 	// Ports is "443", "20000-50000" or "443,20000-50000" (port hopping).
 	Ports string
 
-	ObfsType     string // "", "salamander", "gecko"
-	ObfsPassword string
+	ObfsType      string // "", "salamander", "gecko"
+	ObfsPassword  string
+	MinPacketSize int // Gecko packetSize from Xray's fm
+	MaxPacketSize int
 
 	SNI       string
 	Insecure  bool
@@ -37,9 +39,10 @@ type Link struct {
 	ECH       string
 
 	// Not in the official scheme; some clients put them in links.
-	HopInterval string // "30s" (mportHopInt, seconds)
-	UpMbps      int    // up (Mbps)
-	DownMbps    int    // down (Mbps)
+	HopInterval                    string // "30s" (mportHopInt, seconds)
+	MinHopInterval, MaxHopInterval string // Xray intervalRemote range
+	UpMbps                         int    // up (Mbps)
+	DownMbps                       int    // down (Mbps)
 }
 
 // MinHopInterval is the shortest port hopping interval Hysteria accepts.
@@ -60,8 +63,9 @@ const (
 // third-party clients (Xray, v2rayN, Throne, Incy): allowInsecure, peer (as
 // SNI), mport or ports (hopping ports), mportHopInt (hop interval, 5 to
 // 3600 seconds), up and down (Mbps), pcs (pinned certificate SHA-256), fm (Xray
-// "finalmask" JSON carrying the salamander obfs) and obfs-password without
-// obfs (salamander is assumed). Guesses and unknown parameters are reported
+// "finalmask" JSON carrying obfuscation and port hopping), Gecko packetSize
+// and obfs-password without obfs (salamander is assumed).
+// Guesses and unknown parameters are reported
 // in warnings; cosmetic client parameters are ignored silently.
 //
 // The authority is parsed by hand: net/url rejects multi-port hosts like
@@ -177,15 +181,37 @@ func Parse(s string) (l Link, warnings []string, err error) {
 		return l, nil, fmt.Errorf("unsupported obfs %q", obfsType)
 	}
 	if fm := get("fm"); fm != "" {
-		pass, warn, err := parseFinalMask(fm)
+		mask, warn, err := parseFinalMask(fm)
 		switch {
+		case errors.Is(err, errPacketSize) && obfsType == "":
+			return l, nil, err
 		case err != nil:
 			warnings = append(warnings, "fm: "+err.Error())
-		case l.ObfsType == "" && pass != "":
-			l.ObfsType, l.ObfsPassword = "salamander", pass
+		default:
+			if obfsType == "" && mask.ObfsPassword != "" {
+				l.ObfsType = mask.ObfsType
+				if obfsPass == "" {
+					l.ObfsPassword = mask.ObfsPassword
+				}
+			}
+			if l.ObfsType == "gecko" {
+				l.MinPacketSize, l.MaxPacketSize = mask.MinPacketSize, mask.MaxPacketSize
+			}
+			if mask.Ports != "" && q.Get("mport") == "" && q.Get("ports") == "" {
+				l.Ports = mask.Ports
+				if l.HopInterval == "" {
+					l.HopInterval, l.MinHopInterval, l.MaxHopInterval = mask.HopInterval, mask.MinHopInterval, mask.MaxHopInterval
+				}
+			}
 		}
 		if warn != "" {
 			warnings = append(warnings, "fm: "+warn)
+		}
+	}
+
+	if size := get("packetSize"); size != "" {
+		if err := l.SetPacketSize(size); err != nil {
+			return l, nil, err
 		}
 	}
 
@@ -282,26 +308,88 @@ func mbps(v, name string, warnings *[]string) int {
 // nothing to Hysteria 2 (TLS fingerprint and ALPN are fixed by Hysteria).
 var cosmetic = map[string]bool{"fp": true, "alpn": true, "security": true, "type": true, "encryption": true, "headertype": true}
 
-// parseFinalMask reads Xray's "fm" JSON: {"udp":[{"type":"salamander",
-// "settings":{"password":"..."}}]} and returns the salamander password.
-func parseFinalMask(s string) (string, string, error) {
+var errPacketSize = errors.New("invalid Gecko packetSize")
+
+// SetPacketSize applies a direct or Xray packetSize. Xray calls both
+// masks salamander and distinguishes Gecko by its positive packet size.
+func (l *Link) SetPacketSize(size string) error {
+	if size == "" || size == "0" || size == "null" {
+		return nil
+	}
+	lo, hi, ranged := strings.Cut(size, "-")
+	if !ranged {
+		hi = lo
+	}
+	a, errA := strconv.Atoi(lo)
+	b, errB := strconv.Atoi(hi)
+	if errA != nil || errB != nil || min(a, b) < 1 || max(a, b) > 2048 {
+		return errPacketSize
+	}
+	l.ObfsType, l.MinPacketSize, l.MaxPacketSize = "gecko", min(a, b), max(a, b)
+	return nil
+}
+
+// SetXrayHopInterval accepts seconds as a number, a string, or a range.
+func (l *Link) SetXrayHopInterval(raw json.RawMessage) error {
+	v := strings.Trim(string(raw), `"`)
+	if v == "" || v == "0" || v == "null" {
+		return nil
+	}
+	lo, hi, ranged := strings.Cut(v, "-")
+	if !ranged {
+		hi = lo
+	}
+	a, e1 := strconv.Atoi(lo)
+	b, e2 := strconv.Atoi(hi)
+	if e1 != nil || e2 != nil || a < minLinkHop || b > maxLinkHop || a > b {
+		return errors.New("invalid udphop interval")
+	}
+	if a == b {
+		l.HopInterval = fmt.Sprintf("%ds", a)
+	} else {
+		l.MinHopInterval, l.MaxHopInterval = fmt.Sprintf("%ds", a), fmt.Sprintf("%ds", b)
+	}
+	return nil
+}
+
+// parseFinalMask reads obfuscation and remote port hopping from Xray's
+// "fm" JSON. Keep the two independent so either may appear first.
+func parseFinalMask(s string) (Link, string, error) {
 	var fm struct {
 		UDP []struct {
 			Type     string `json:"type"`
 			Settings struct {
-				Password string `json:"password"`
+				Password    string          `json:"password"`
+				PacketSize  json.RawMessage `json:"packetSize"`
+				Mode        string          `json:"mode"`
+				RemotePorts json.RawMessage `json:"remotePorts"`
+				Interval    json.RawMessage `json:"interval"`
+				RemoteIPs   []string        `json:"remoteIPs"`
 			} `json:"settings"`
 		} `json:"udp"`
 	}
 	if err := json.Unmarshal([]byte(s), &fm); err != nil {
-		return "", "", fmt.Errorf("not JSON: %v", err)
+		return Link{}, "", errors.New("invalid JSON")
 	}
-	pass := ""
+	var mask Link
 	var other []string
 	for _, m := range fm.UDP {
 		switch t := strings.ToLower(m.Type); {
-		case t == "salamander" && pass == "" && m.Settings.Password != "":
-			pass = m.Settings.Password
+		case t == "udphop" && strings.EqualFold(m.Settings.Mode, "intervalRemote") && len(m.Settings.RemoteIPs) == 0 && mask.Ports == "":
+			ports := strings.Trim(string(m.Settings.RemotePorts), `"`)
+			if _, err := ParsePorts(ports); err != nil {
+				other = append(other, "udphop.remotePorts")
+				continue
+			}
+			mask.Ports = strings.Join(strings.Fields(ports), "")
+			if err := mask.SetXrayHopInterval(m.Settings.Interval); err != nil {
+				other = append(other, "udphop.interval")
+			}
+		case (t == "salamander" || t == "gecko") && mask.ObfsPassword == "" && m.Settings.Password != "":
+			mask.ObfsType, mask.ObfsPassword = t, m.Settings.Password
+			if err := mask.SetPacketSize(strings.Trim(string(m.Settings.PacketSize), `"`)); err != nil {
+				return Link{}, "", err
+			}
 		default:
 			other = append(other, m.Type)
 		}
@@ -310,7 +398,7 @@ func parseFinalMask(s string) (string, string, error) {
 	if len(other) > 0 {
 		warn = "unsupported mask " + strings.Join(other, ", ") + ": the profile may not connect"
 	}
-	return pass, warn, nil
+	return mask, warn, nil
 }
 
 // cutAny is s up to the first of chars.
@@ -372,15 +460,26 @@ func (l Link) String() string {
 // Compat is the link for importers that parse the authority with a URL
 // library (v2rayN and other System.Uri-based clients): the first port in
 // the authority, the whole port list in mport, and the hop interval in
-// mportHopInt, which Incy reads (only one Parse would take back). For a
-// single port it equals String.
+// mportHopInt, which Incy reads (only one Parse would take back).
+// Xray subscription conversion also carries Gecko sizes and hop ranges.
 func (l Link) Compat() string {
 	q := l.query()
 	ports := strings.Join(strings.Fields(l.Ports), "")
+	if l.ObfsType == "gecko" && l.MinPacketSize > 0 && l.MaxPacketSize > 0 {
+		q.Set("packetSize", fmt.Sprintf("%d-%d", l.MinPacketSize, l.MaxPacketSize))
+	}
 	if strings.ContainsAny(ports, ",-") {
 		first, _, _ := strings.Cut(ports, ",")
 		first, _, _ = strings.Cut(first, "-")
-		q.Set("mport", ports)
+		// mportHopInt carries one value. Keep the range and its remote
+		// ports together when converting an Xray JSON subscription.
+		if l.MinHopInterval != "" && l.MaxHopInterval != "" {
+			lo, _ := time.ParseDuration(l.MinHopInterval)
+			hi, _ := time.ParseDuration(l.MaxHopInterval)
+			q.Set("fm", fmt.Sprintf(`{"udp":[{"type":"udphop","settings":{"mode":"intervalRemote","remotePorts":%q,"interval":"%d-%d"}}]}`, ports, lo/time.Second, hi/time.Second))
+		} else {
+			q.Set("mport", ports)
+		}
 		if l.HopInterval != "" {
 			if d, err := time.ParseDuration(l.HopInterval); err == nil {
 				if n := int(d / time.Second); n >= minLinkHop && n <= maxLinkHop {

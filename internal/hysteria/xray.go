@@ -5,11 +5,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
+	"net/http"
 	"net/netip"
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -25,8 +28,8 @@ import (
 // DefaultProbeURLs answer any request with 204 and no body.
 var DefaultProbeURLs = []string{"http://cp.cloudflare.com/generate_204", "http://www.gstatic.com/generate_204"}
 
-// Test hooks. One check of a new run, every probe URL at once, takes at
-// most vlessProbeTimeout: the 3 of a start fit in the 45 s «Проверить»
+// Test hooks. One check across all probe URLs takes at most
+// vlessProbeTimeout: the 3 of a start fit in the 45 s «Проверить»
 // waits (app.CheckProfile), which then shows this run's own reason.
 var (
 	vlessProbeTimeout = 8 * time.Second
@@ -78,19 +81,19 @@ func (s *Supervisor) watchVLESS(ctx context.Context, addr, server string, kick c
 	var seen int64 // s.Received at the last check
 	for {
 		var err error
-		if got := s.received(); connected && fails == 0 && got > seen {
-			// Answers came back through the server since the last check:
-			// it works, and a check of its own would only cost traffic.
-			seen = got
-		} else {
+		// Replies from an established tunnel count even between retries
+		// and while the check is in flight. Startup always needs a probe.
+		got := s.received()
+		if !connected || got <= seen {
 			err = s.probeVLESS(ctx, c)
-			seen = s.received()
+			got = s.received()
 		}
 		if ctx.Err() != nil {
 			return
 		}
 		wait := vlessRetryEvery
-		if err == nil {
+		if err == nil || connected && got > seen {
+			seen = got
 			fails = 0
 			if !connected {
 				connected = true
@@ -105,6 +108,11 @@ func (s *Supervisor) watchVLESS(ctx context.Context, addr, server string, kick c
 			}
 			kind, msg := ClassifyXray(err, warn)
 			kind, msg = directCheck(ctx, server, kind, msg)
+			if connected && s.received() > seen {
+				// A reply during the direct check: let the next iteration
+				// count it instead of restarting a working tunnel.
+				continue
+			}
 			if !connected && fails < vlessFirstTries {
 				// Still starting: the reason shows at once, not only
 				// after the last try.
@@ -142,30 +150,52 @@ func (s *Supervisor) received() int64 {
 	return s.Received()
 }
 
-// probeVLESS sends an HTTP request through the tunnel to the first probe
-// URL and, only when that fails, to the others at once; one answer is
-// enough. Each request is a new connection to the server (its handshake
-// is most of the traffic), so the others are not asked while the first
-// answers.
+// probeVLESS gives the first URL a head start to save handshakes. If it
+// fails or takes half the budget, try the others in parallel. The original
+// request can still succeed, but all URLs share one deadline.
 func (s *Supervisor) probeVLESS(ctx context.Context, c socks5.Client) error {
 	urls := s.ProbeURLs
 	if len(urls) == 0 {
 		urls = DefaultProbeURLs
 	}
-	first := probeHTTP(ctx, c, urls[0])
-	if first == nil || len(urls) == 1 || ctx.Err() != nil {
-		return first
+	if len(urls) == 1 {
+		return probeHTTP(ctx, c, urls[0])
 	}
-	urls = urls[1:]
-	pctx, cancel := context.WithCancel(ctx)
+
+	type result struct {
+		primary bool
+		err     error
+	}
+	ctx, cancel := context.WithTimeout(ctx, vlessProbeTimeout)
+	var wg sync.WaitGroup
+	defer wg.Wait()
 	defer cancel()
-	errs := make(chan error, len(urls))
-	for _, u := range urls {
-		go func() { errs <- probeHTTP(pctx, c, u) }()
+	replies := make(chan result, len(urls))
+	start := func(i int) {
+		wg.Go(func() { replies <- result{i == 0, probeHTTP(ctx, c, urls[i])} })
 	}
-	for range urls {
-		if err := <-errs; err == nil {
-			return nil
+
+	start(0)
+	fallback := time.After(vlessProbeTimeout / 2)
+	var first error
+	for pending := 1; pending > 0; {
+		select {
+		case r := <-replies:
+			pending--
+			if r.err == nil {
+				return nil
+			}
+			if r.primary {
+				first = r.err
+			}
+		case <-fallback:
+		}
+		if fallback != nil && ctx.Err() == nil {
+			fallback = nil
+			for i := 1; i < len(urls); i++ {
+				start(i)
+				pending++
+			}
 		}
 	}
 	return first
@@ -218,12 +248,12 @@ var errNoHTTP = errors.New("no HTTP answer through the tunnel")
 func probeHTTP(ctx context.Context, c socks5.Client, rawURL string) error {
 	u, err := url.Parse(rawURL)
 	if err != nil || u.Scheme != "http" || u.Hostname() == "" {
-		return fmt.Errorf("probe URL %q", rawURL)
+		return errors.New("некорректный адрес проверки")
 	}
 	port := 80
 	if p := u.Port(); p != "" {
-		if port, err = strconv.Atoi(p); err != nil {
-			return fmt.Errorf("probe URL %q", rawURL)
+		if port, err = strconv.Atoi(p); err != nil || port < 1 || port > 65535 {
+			return errors.New("некорректный порт проверки")
 		}
 	}
 	dst := socks5.Addr{Host: u.Hostname(), Port: uint16(port)}
@@ -243,12 +273,19 @@ func probeHTTP(ctx context.Context, c socks5.Client, rawURL string) error {
 	if _, err := fmt.Fprintf(conn, "GET %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: HyRoute\r\nConnection: close\r\n\r\n", path, u.Host); err != nil {
 		return err
 	}
-	line, err := bufio.NewReader(conn).ReadString('\n')
-	if !strings.HasPrefix(line, "HTTP/") {
-		if err == nil {
-			return errNoHTTP
-		}
+	return readProbeStatus(conn)
+}
+
+func readProbeStatus(r io.Reader) error {
+	line, err := bufio.NewReader(r).ReadString('\n')
+	if err != nil {
 		return fmt.Errorf("%w: %v", errNoHTTP, err)
+	}
+	proto, status, _ := strings.Cut(strings.TrimRight(line, "\r\n"), " ")
+	code, _, _ := strings.Cut(status, " ")
+	_, _, valid := http.ParseHTTPVersion(proto)
+	if n, err := strconv.Atoi(code); !valid || len(code) != 3 || err != nil || n < 100 {
+		return errNoHTTP
 	}
 	return nil
 }

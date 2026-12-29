@@ -156,7 +156,7 @@
   .port { width: 80px; flex: none; }
   /* In a narrow window the port and protocol wrap instead of the fields
      shrinking under their placeholders. */
-  .site { min-width: 260px; }
+  .site { min-width: min(260px, 100%); }
   .prog { min-width: 200px; }
   .more { margin-top: 8px; }
   .more summary { cursor: pointer; color: var(--muted); }

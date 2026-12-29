@@ -1,6 +1,7 @@
 package dnsproxy
 
 import (
+	"slices"
 	"sync"
 	"time"
 
@@ -127,6 +128,16 @@ func (c *cache) sweep(now time.Time) {
 		}
 		if n++; n >= sweepBudget {
 			return
+		}
+	}
+}
+
+func (c *cache) retainTunnels(profiles []string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for k := range c.m {
+		if k.via == dnspolicy.ViaTunnel && !slices.Contains(profiles, k.profile) {
+			delete(c.m, k)
 		}
 	}
 }

@@ -339,3 +339,56 @@ func TestDialAndHealthHooks(t *testing.T) {
 		t.Fatalf("health %v status %v", health, status)
 	}
 }
+
+// The factory runs outside m.mu. A disconnect may finish before the
+// newly created runner is registered. It must not start in the old session.
+func TestStopAllWhileCreating(t *testing.T) {
+	for _, temporary := range []bool{false, true} {
+		name := "routing"
+		if temporary {
+			name = "profile check"
+		}
+		t.Run(name, func(t *testing.T) {
+			r := newRig()
+			p := prof("de", "192.0.2.1")
+			started, release, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
+			makeRunner := r.m.New
+			r.m.New = func(p hysteria.Profile, h Hooks) Runner {
+				close(started)
+				<-release
+				return makeRunner(p, h)
+			}
+			var e *Endpoint
+			var releaseCheck func()
+			go func() {
+				defer close(done)
+				if temporary {
+					e, releaseCheck = r.m.Acquire(p)
+				} else {
+					r.m.Sync([]hysteria.Profile{p})
+				}
+			}()
+			<-started
+			r.m.StopAll()
+			close(release)
+			<-done
+			defer r.m.StopAll()
+			if temporary {
+				defer releaseCheck()
+			}
+			if r.starts != 0 || len(r.ips) != 0 || len(r.m.Statuses()) != 0 || e != nil {
+				t.Fatalf("runner started after StopAll: starts %d, addresses %d, endpoints %d", r.starts, len(r.ips), len(r.m.Statuses()))
+			}
+		})
+	}
+}
+
+func TestAcquireAfterStopAll(t *testing.T) {
+	r := newRig()
+	r.m.StopAll()
+	e, release := r.m.Acquire(prof("de", "192.0.2.1"))
+	defer release()
+	if e != nil || len(r.runs) != 0 {
+		t.Fatal("closed manager created a new profile check")
+	}
+}

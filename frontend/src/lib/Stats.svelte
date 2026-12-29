@@ -20,6 +20,7 @@
 
   let period = $state('today');
   let report = $state<StatsReport | null>(null);
+  let knownMonths = $state<string[]>([]);
   let error = $state('');
   let modeError = $state('');
   let query = $state('');
@@ -57,6 +58,7 @@
       const r = await api.Stats(period);
       if (my === seq) {
         report = r;
+        knownMonths = r.months ?? [];
         error = '';
       }
     } catch (e) {
@@ -82,11 +84,16 @@
     await start();
   }
 
-  function setPeriod(p: string) {
+  async function setPeriod(p: string) {
     if (!p || p === period) return;
     period = p;
     all = false;
-    reload();
+    // A selection changes immediately, even while the previous request is running.
+    const selection = ++seq;
+    report = null;
+    error = '';
+    if (inflight) await inflight;
+    if (selection === seq) await start();
   }
 
   const thisMonth = () => new Date().toLocaleDateString('sv-SE').slice(0, 7); // YYYY-MM, local
@@ -133,7 +140,7 @@
 
   const isMonth = $derived(/^\d{4}-\d{2}$/.test(period));
   const months = $derived.by(() => {
-    const m = report?.months ?? [];
+    const m = knownMonths;
     return m.includes(thisMonth()) ? m : [thisMonth(), ...m];
   });
 
@@ -146,6 +153,7 @@
   const refusedTitle =
     'Соединения, которые не открылись: сервер был недоступен или не ответил, сайт не принял соединение через сервер, не удалось подключиться напрямую или датаграммы UDP были больше, чем передаёт Hysteria. Их трафик не считается';
 
+  const incomplete = $derived(!!(report?.storeError || report?.modeUnread));
   const errorLines = $derived.by(() => {
     const e = report?.events ?? {};
     return [
@@ -363,13 +371,21 @@
         {#each errorLines as x}
           <span class="small hint" class:bad={!x.info} title={x.t}>{x.l}: {x.v}</span>
         {:else}
-          <span class="small muted">Ошибок не было</span>
+          <span class="small muted">{incomplete ? 'В доступных данных ошибок не найдено' : 'Ошибок не было'}</span>
         {/each}
       </section>
     </div>
 
     {#if empty}
-      <p class="muted empty">За этот период статистики нет. Она собирается, пока GRoute подключён.</p>
+      <p class="muted empty">
+        {#if incomplete}
+          В доступных данных нет записей о соединениях и трафике. Полнота статистики не подтверждена.
+        {:else if errorLines.length}
+          За этот период нет записей о соединениях и трафике.
+        {:else}
+          За этот период статистики нет. Она собирается, пока GRoute подключён.
+        {/if}
+      </p>
     {:else}
       {#if bars.length}
         <section class="card chart">
@@ -473,7 +489,7 @@
 </div>
 
 <style>
-  .page-wrap { display: grid; gap: 12px; }
+  .page-wrap { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
   header { display: flex; justify-content: space-between; flex-wrap: wrap; align-items: center; gap: 8px; }
   .toolbar select { min-width: 160px; }
   .search { max-width: 340px; }

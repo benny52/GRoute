@@ -617,7 +617,10 @@ instagram.com -> vpn`);
   .head { gap: 12px; }
   .head h2 { margin: 0; }
   .intro { margin: 6px 0 12px; }
-  .cols { display: grid; grid-template-columns: 1fr 300px; gap: 16px; }
+  .cols { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 16px; }
+  @media (max-width: 760px) {
+    .cols { grid-template-columns: minmax(0, 1fr); }
+  }
   .editor { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
   .ta-wrap { position: relative; }
   .ac {

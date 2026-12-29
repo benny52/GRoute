@@ -181,10 +181,13 @@
   .okc { color: var(--direct); display: inline-flex; align-items: center; gap: 2px; }
   .bar { height: 6px; border-radius: 3px; background: var(--surface-3); overflow: hidden; margin-top: 6px; }
   .bar span { display: block; height: 100%; background: var(--accent); transition: width 0.3s; }
-  .grid { display: grid; grid-template-columns: 140px 1fr; gap: 10px 14px; align-items: start; margin-top: 14px; }
+  .grid { display: grid; grid-template-columns: 140px minmax(0, 1fr); gap: 10px 14px; align-items: start; margin-top: 14px; }
   .grid > label { padding-top: 7px; color: var(--muted); }
-  .grid input { width: 100%; margin-top: 6px; }
+  .grid input:not([type='checkbox']) { width: 100%; margin-top: 6px; }
   .check { display: inline-flex; align-items: center; gap: 6px; }
   code { font-family: var(--mono); font-size: 11.5px; }
   section > .row { margin-top: 10px; }
+  @media (max-width: 600px) {
+    .files, .grid { grid-template-columns: minmax(0, 1fr); }
+  }
 </style>

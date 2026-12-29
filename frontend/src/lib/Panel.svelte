@@ -18,6 +18,7 @@
   let open = $state<'' | 'server' | 'ruleset'>('');
   let busy = $state(false);
   let error = $state('');
+  let loadError = $state('');
   let loaded = $state(false);
   let confirmQuit = $state(false);
   let root = $state<HTMLElement | null>(null);
@@ -27,7 +28,7 @@
   // list opened, an error). The first call also shows the window.
   $effect(() => {
     const el = root;
-    if (!el || !(loaded || error)) return;
+    if (!el || !(loaded || error || loadError)) return;
     const fit = () => w.go?.main?.Bridge?.PanelFit?.(Math.ceil(el.getBoundingClientRect().height));
     fit();
     const ro = new ResizeObserver(fit);
@@ -80,8 +81,9 @@
       rulesets = rs;
       bypass = z;
       loaded = true;
+      loadError = '';
     } catch (e) {
-      if (version === loadVersion) error = errText(e);
+      if (version === loadVersion) loadError = errText(e);
     }
   }
 
@@ -126,6 +128,7 @@
     window.addEventListener('keydown', key);
     window.addEventListener('contextmenu', menu);
     return () => {
+      ++loadVersion;
       off();
       clearInterval(t);
       window.removeEventListener('keydown', key);
@@ -205,6 +208,7 @@
   </div>
 
   {#if error}<div class="note error small">{hide(error)}</div>{/if}
+  {#if loadError}<div class="note error small">{hide(loadError)}</div>{/if}
 
   {#if confirmQuit}
     <div>Выйти из GRoute? Маршрутизация остановится.</div>

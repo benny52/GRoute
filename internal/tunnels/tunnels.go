@@ -62,6 +62,7 @@ type Endpoint struct {
 	recv     atomic.Int64
 	users    int           // Acquire references (test endpoints)
 	started  chan struct{} // closed once r.Start has returned
+	stopping chan struct{} // closed when the manager retires this endpoint
 	// ipKey holds this endpoint's server IPs in the union. It is unique per
 	// endpoint, not per profile: an endpoint that is still stopping must
 	// not remove the exclusion of the one that already replaced it.
@@ -70,6 +71,10 @@ type Endpoint struct {
 	// temporary one.
 	onDial func(id, dst string, err error)
 }
+
+// Stopping closes when this endpoint is retired. A runner's initial
+// Stopped status alone does not mean it has been shut down.
+func (e *Endpoint) Stopping() <-chan struct{} { return e.stopping }
 
 func (e *Endpoint) Available() bool    { return e.r.Available() }
 func (e *Endpoint) UDPAvailable() bool { return e.r.UDPAvailable() }
@@ -153,7 +158,9 @@ func (m *Manager) Get(profile string) *Endpoint {
 
 // Sync makes the running set equal to want: missing profiles start,
 // unused ones stop, changed ones restart. Test endpoints are untouched.
-func (m *Manager) Sync(want []hysteria.Profile) {
+// It returns IDs whose existing routing endpoint stayed in place: a
+// replacement with the same profile ID must not inherit its DNS state.
+func (m *Manager) Sync(want []hysteria.Profile) (kept []string) {
 	wanted := map[string]hysteria.Profile{}
 	for _, p := range want {
 		wanted[p.ID] = p
@@ -163,7 +170,7 @@ func (m *Manager) Sync(want []hysteria.Profile) {
 	m.mu.Lock()
 	if m.closed {
 		m.mu.Unlock()
-		return
+		return nil
 	}
 	if m.eps == nil {
 		m.eps = map[string]*Endpoint{}
@@ -178,6 +185,7 @@ func (m *Manager) Sync(want []hysteria.Profile) {
 			delete(m.eps, id)
 		} else {
 			e.Profile = p // new name or bookkeeping only
+			kept = append(kept, id)
 		}
 	}
 	for id, p := range wanted {
@@ -193,11 +201,16 @@ func (m *Manager) Sync(want []hysteria.Profile) {
 	for _, p := range start {
 		m.start(p.ID, p, false)
 	}
+	return kept
 }
 
 func (m *Manager) start(key string, p hysteria.Profile, test bool) *Endpoint {
 	e := m.newEndpoint(key, p, test)
 	m.mu.Lock()
+	if m.closed { // StopAll ran while Sync stopped an old runner or made this one.
+		m.mu.Unlock()
+		return nil
+	}
 	if m.eps == nil {
 		m.eps = map[string]*Endpoint{}
 	}
@@ -210,7 +223,8 @@ func (m *Manager) start(key string, p hysteria.Profile, test bool) *Endpoint {
 // newEndpoint creates an endpoint that is neither registered nor started.
 // It holds no resources yet, so dropping it costs nothing.
 func (m *Manager) newEndpoint(key string, p hysteria.Profile, test bool) *Endpoint {
-	e := &Endpoint{ID: p.ID, Profile: p, Test: test, Started: time.Now(), started: make(chan struct{})}
+	e := &Endpoint{ID: p.ID, Profile: p, Test: test, Started: time.Now(),
+		started: make(chan struct{}), stopping: make(chan struct{})}
 	e.ipKey = fmt.Sprintf("%s#%d", key, m.seq.Add(1))
 	if !test {
 		e.onDial = m.OnDial
@@ -248,6 +262,7 @@ func (m *Manager) run(e *Endpoint, p hysteria.Profile) {
 }
 
 func (m *Manager) stop(e *Endpoint) {
+	close(e.stopping)
 	// An endpoint is registered before it starts: a Stop that came first
 	// would be a no-op and leave the Hysteria started after it running.
 	<-e.started
@@ -303,10 +318,14 @@ func (m *Manager) setIPs(key string, ips []netip.Addr) error {
 // Acquire returns a running endpoint for p: the routing one when the
 // profile is in use, otherwise a temporary one (its server IPs are
 // excluded like any other). release stops a temporary endpoint when the
-// last user is done.
+// last user is done. A stopped manager returns nil with a no-op release.
 func (m *Manager) Acquire(p hysteria.Profile) (e *Endpoint, release func()) {
 	key := "test:" + p.ID
 	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		return nil, func() {}
+	}
 	e, release = m.reuse(key, p)
 	m.mu.Unlock()
 	if e != nil {
@@ -318,6 +337,10 @@ func (m *Manager) Acquire(p hysteria.Profile) (e *Endpoint, release func()) {
 	// never stopped).
 	e = m.newEndpoint(key, p, true)
 	m.mu.Lock()
+	if m.closed { // the factory ran unlocked
+		m.mu.Unlock()
+		return nil, func() {}
+	}
 	if cur, rel := m.reuse(key, p); cur != nil {
 		m.mu.Unlock()
 		return cur, rel
@@ -364,7 +387,7 @@ func (m *Manager) releaseTest(key string, e *Endpoint) {
 	}
 }
 
-// StopAll stops every endpoint; Sync is a no-op afterwards.
+// StopAll stops every endpoint and prevents Sync and Acquire from starting more.
 func (m *Manager) StopAll() {
 	m.mu.Lock()
 	m.closed = true

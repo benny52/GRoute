@@ -258,14 +258,22 @@ func (s *streamClient) Exchange(ctx context.Context, q []byte) ([]byte, error) {
 	return b, nil
 }
 
-func (s *streamClient) roundTrip(ctx context.Context, c net.Conn, q []byte) ([]byte, error) {
+func (s *streamClient) roundTrip(ctx context.Context, c net.Conn, q []byte) (msg []byte, err error) {
 	dl := time.Now().Add(exchangeTimeout)
 	if d, ok := ctx.Deadline(); ok && d.Before(dl) {
 		dl = d
 	}
 	_ = c.SetDeadline(dl)
 	stop := context.AfterFunc(ctx, func() { _ = c.SetDeadline(time.Unix(1, 0)) })
-	defer stop()
+	// A canceled read/write sees the artificial deadline as an I/O timeout.
+	// Preserve the caller's cancellation so it cannot trip server backoff.
+	// Disarm the callback before checking ctx and returning a reusable Conn.
+	defer func() {
+		stop()
+		if cause := ctx.Err(); cause != nil {
+			msg, err = nil, cause
+		}
+	}()
 	buf := make([]byte, 2+len(q))
 	binary.BigEndian.PutUint16(buf, uint16(len(q)))
 	copy(buf[2:], q)
@@ -281,9 +289,6 @@ func (s *streamClient) roundTrip(ctx context.Context, c net.Conn, q []byte) ([]b
 		return nil, err
 	}
 	_ = c.SetDeadline(time.Time{})
-	if ctx.Err() != nil {
-		return nil, ctx.Err()
-	}
 	return b, nil
 }
 

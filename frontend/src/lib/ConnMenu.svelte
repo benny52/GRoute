@@ -618,9 +618,13 @@
   .cmenu {
     position: fixed;
     z-index: 60;
+    /* The menu is measured before placement. A shrink-to-fit width would
+       change when the anchor moves to the right edge. */
+    width: max-content;
     min-width: 260px;
     max-width: min(460px, 94vw);
     max-height: calc(100vh - 8px);
+    overflow-wrap: anywhere;
     overflow: auto;
     padding: 4px;
     border-radius: var(--radius-sm);
@@ -649,7 +653,7 @@
   .mi:focus { background: var(--accent-soft); }
   .mi[aria-disabled='true'] { opacity: 0.5; }
   .mi.danger:not([aria-disabled='true']) { color: var(--block); }
-  .dot { width: 12px; color: var(--muted); }
+  .radio .dot { width: 12px; height: auto; background: none; color: var(--muted); }
   .arrow { color: var(--muted); }
   .sep { height: 1px; background: var(--border); margin: 4px 6px; }
   .hint { padding: 2px 10px 4px; color: var(--muted); font-size: 11.5px; }

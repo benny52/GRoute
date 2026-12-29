@@ -158,7 +158,7 @@ func (c *Collector) Report(now time.Time, period string) (Report, error) {
 func foldExeRows(l *[]Row) {
 	byBase := map[string]int{} // file name -> index of its path row, -1 when several
 	for i, r := range *l {
-		if j := strings.LastIndexByte(r.Key, '\\'); j >= 0 && !strings.HasPrefix(r.Key, proxyPrefix) {
+		if j := strings.LastIndexAny(r.Key, `\/`); j >= 0 && !strings.HasPrefix(r.Key, proxyPrefix) {
 			base := r.Key[j+1:]
 			if _, dup := byBase[base]; dup {
 				byBase[base] = -1
@@ -170,7 +170,7 @@ func foldExeRows(l *[]Row) {
 	folded := map[int]bool{}
 	for i := range *l {
 		r := &(*l)[i]
-		if r.Key == "" || r.Key == Others || strings.ContainsRune(r.Key, '\\') || strings.HasPrefix(r.Key, proxyPrefix) {
+		if r.Key == "" || r.Key == Others || strings.ContainsAny(r.Key, `\/`) || strings.HasPrefix(r.Key, proxyPrefix) {
 			continue
 		}
 		if j, ok := byBase[r.Key]; ok && j >= 0 {

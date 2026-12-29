@@ -103,13 +103,11 @@ func (r *Resolver) gateLocked(key string, now time.Time) (trial bool, err error)
 	return true, nil
 }
 
-// report records the result of a query to the client key, sent when the
-// resolver's generation was gen (a later Configure has reset the health:
-// the result is dropped).
-func (r *Resolver) report(ctx context.Context, gen uint64, key string, via dnspolicy.Via, profile string, err error, trial bool) {
+// report ignores results from a previous configuration or a retired client.
+func (r *Resolver) report(ctx context.Context, gen uint64, cl *resolverClient, key string, via dnspolicy.Via, profile string, err error, trial bool) {
 	now := r.now()
 	r.mu.Lock()
-	if r.gen != gen {
+	if r.gen != gen || r.clients[key] != cl {
 		r.mu.Unlock()
 		return
 	}

@@ -338,13 +338,14 @@ func (c *Controller) proxyOnlyLocked() map[string]bool {
 }
 
 // down reports a profile that cannot carry traffic now: failed, or
-// reconnecting after it already worked or refused connections.
+// reconnecting after a restart. A request rejected during initial
+// startup says nothing about whether that attempt will succeed.
 func down(t tunnels.Status) bool {
 	switch t.State {
 	case "connected":
 		return false
 	case "connecting":
-		return t.Restarts > 0 || t.Rejected > 0
+		return t.Restarts > 0
 	}
 	return true
 }
@@ -362,6 +363,11 @@ func (c *Controller) Status() (st Status) {
 	}
 	gst := c.groupStatusLocked(&st)
 	proxyOnly := c.proxyOnlyLocked()
+	for _, p := range c.proxies {
+		if id := c.proxyProfileLocked(p); p.Enabled && gst.viaGroup[id] {
+			proxyOnly[id] = true
+		}
+	}
 	st.DNS = c.dnsStatusLocked(s) // dns
 	if s != nil {
 		st.Since = c.since
@@ -404,9 +410,10 @@ func (c *Controller) Status() (st Status) {
 	}
 	st.State = "connected"
 	var downMsgs []string
+	var startingRejected int64
 	for _, t := range st.Tunnels {
 		switch {
-		case gst.viaGroup[t.ID] && down(t):
+		case gst.viaGroup[t.ID] && !proxyOnly[t.ID]:
 			// A group-only member down (failed or reconnecting) changes
 			// nothing: groupsDown judges its group.
 		case proxyOnly[t.ID]:
@@ -422,13 +429,18 @@ func (c *Controller) Status() (st Status) {
 				m += ": " + t.Message
 			}
 			downMsgs = append(downMsgs, m)
-		case t.State == "connecting" && st.State == "connected":
-			st.State = "connecting"
+		case t.State == "connecting":
+			startingRejected += t.Rejected
+			if st.State == "connected" {
+				st.State = "connecting"
+			}
 		}
 	}
 	c.groupsDownStatus(&st, gst, s, &downMsgs)
 	if len(downMsgs) > 0 {
 		st.Message = strings.Join(downMsgs, "; ")
+	} else if st.State == "connecting" && startingRejected > 0 {
+		st.Message = fmt.Sprintf("Подключение продолжается. Отклонено соединений: %d", startingRejected)
 	} else if len(st.Tunnels) == 0 && len(st.Warnings) == 0 {
 		st.NoTunnel = true
 		st.Message = "Туннель не используется: ни одно правило не ведёт в туннель, всё идёт напрямую"

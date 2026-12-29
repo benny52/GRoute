@@ -425,7 +425,10 @@ func (c *Controller) syncProxies() {
 		if c.proxyRuns[id] != nil {
 			continue
 		}
-		srv := &localproxy.Server{Username: p.Username, Password: p.Password, Dial: c.proxyDialer(p), MaxConns: localproxy.DefaultMaxConns}
+		srv := &localproxy.Server{
+			Username: p.Username, Password: p.Password, MaxConns: localproxy.DefaultMaxConns,
+			Dial: c.proxyDialer(p), DialerTimeouts: true,
+		}
 		c.proxyUDPServer(srv, p)
 		udpErr := c.proxyUDPUnruledLocked(srv, p)
 		host := "127.0.0.1"
@@ -479,10 +482,16 @@ func (c *Controller) proxyDialer(p store.LocalProxy) localproxy.Dialer {
 		if s == nil {
 			return nil, errors.New("HyRoute не подключён")
 		}
+		hold := c.proxyWake(ctx, s, id) // a no-op for groups
+		if err := ctx.Err(); err != nil {
+			hold()
+			return nil, err // the listener closed while the server was starting
+		}
+		ctx, cancel := context.WithTimeout(ctx, localproxy.DialTimeout)
+		defer cancel()
 		if groups.IsGroupID(id) {
 			return c.proxyGroupDial(ctx, s, p, id, dst)
 		}
-		hold := c.proxyWake(ctx, s, id) // a sleeping server starts
 		ep := s.Endpoint(id)
 		if ep == nil {
 			hold()
@@ -717,6 +726,12 @@ func (c *Controller) proxyUDPDialer(p store.LocalProxy) localproxy.UDPDialer {
 		}
 		member, group, failover := id, "", false
 		hold := c.proxyWake(ctx, s, id) // a sleeping server starts
+		if err := ctx.Err(); err != nil {
+			hold()
+			return nil, err // the listener closed while the server was starting
+		}
+		ctx, cancel := context.WithTimeout(ctx, localproxy.AssociateTimeout)
+		defer cancel()
 		served := false
 		defer func() {
 			if !served {

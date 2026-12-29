@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -316,6 +317,52 @@ func TestClassifyPortBusy(t *testing.T) {
 	}
 }
 
+func TestSOCKSReadiness(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		reply string
+		ready bool
+	}{
+		{"plain TCP", "OK", false},
+		{"truncated", "\x05", false},
+		{"wrong version", "\x04\x02", false},
+		{"wrong method", "\x05\x00", false},
+		{"rejected", "\x05\xff", false},
+		{"username and password", "\x05\x02", true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			ln, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer ln.Close()
+			ln.SetDeadline(time.Now().Add(5 * time.Second))
+			greeting := make(chan string, 1)
+			go func() {
+				c, err := ln.AcceptTCP()
+				if err != nil {
+					greeting <- ""
+					return
+				}
+				defer c.Close()
+				c.SetDeadline(time.Now().Add(3 * time.Second))
+				var hello [3]byte
+				_, _ = io.ReadFull(c, hello[:])
+				io.WriteString(c, tt.reply)
+				c.CloseWrite()
+				extra, _ := io.ReadAll(c)
+				greeting <- string(hello[:]) + string(extra)
+			}()
+			if got := socksReady(t.Context(), ln.Addr().String()); got != tt.ready {
+				t.Errorf("ready = %v, want %v", got, tt.ready)
+			}
+			if got := <-greeting; got != "\x05\x01\x02" {
+				t.Fatalf("want only a SOCKS5 method greeting, got %x", got)
+			}
+		})
+	}
+}
+
 func TestSupervisorWaitsForSOCKSPort(t *testing.T) {
 	p := Profile{Host: "198.51.100.1", Ports: "443", Auth: "x"}
 	s, ch, _ := newSupervisor(t, "late", p)
@@ -325,8 +372,72 @@ func TestSupervisorWaitsForSOCKSPort(t *testing.T) {
 	defer s.Stop()
 	waitState(t, ch, Connected)
 	// Connected must mean the port already takes connections.
-	if !dialOK(s.SOCKS().Server) {
+	if !socksReady(t.Context(), s.SOCKS().Server) {
 		t.Fatal("reported connected before the SOCKS5 port opened")
+	}
+}
+
+// A refused dial may finish after a replacement child is already running,
+// or the child may be stopped while its SOCKS5 method check is waiting.
+func TestSupervisorStopsSOCKSChecks(t *testing.T) {
+	for _, mode := range []string{"during greeting", "late refusal"} {
+		t.Run(mode, func(t *testing.T) {
+			ln, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer ln.Close()
+			s, ch, _ := newSupervisor(t, "ok", Profile{Host: "198.51.100.1", Ports: "443"})
+			start := func() {
+				if err := s.Start(); err != nil {
+					t.Fatal(err)
+				}
+				waitState(t, ch, Connected)
+			}
+			start()
+			defer s.Stop()
+			s.mu.Lock()
+			s.socks.Server = ln.Addr().String()
+			s.socks.Dial = func(context.Context) (net.Conn, error) {
+				if mode == "late refusal" {
+					s.Stop()
+					start()
+				}
+				return nil, syscall.ECONNREFUSED
+			}
+			s.mu.Unlock()
+			if _, err := s.Dial(t.Context(), socks5.Addr{Host: "test.example", Port: 80}); !isRefused(err) {
+				t.Fatalf("want refused, got %v", err)
+			}
+			if mode == "late refusal" {
+				ln.SetDeadline(time.Now().Add(time.Second))
+				c, err := ln.AcceptTCP()
+				if err == nil {
+					c.Close()
+					t.Fatal("late refusal probed the previous run's port")
+				}
+				if !os.IsTimeout(err) {
+					t.Fatal(err)
+				}
+				return
+			}
+			ln.SetDeadline(time.Now().Add(4 * time.Second))
+			c, err := ln.AcceptTCP()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer c.Close()
+			c.SetReadDeadline(time.Now().Add(time.Second))
+			var hello [3]byte
+			if _, err := io.ReadFull(c, hello[:]); err != nil || hello != [3]byte{5, 1, 2} {
+				t.Fatalf("missing method check: %v", err)
+			}
+			s.Stop()
+			c.SetReadDeadline(time.Now().Add(250 * time.Millisecond))
+			if n, err := c.Read(hello[:]); n != 0 || err == nil || os.IsTimeout(err) {
+				t.Fatalf("SOCKS5 check still active after Stop: %v", err)
+			}
+		})
 	}
 }
 
@@ -493,6 +604,76 @@ func TestSupervisorRestartsWhenServerLost(t *testing.T) {
 	}
 	if st := waitState(t, ch, Connected); st.Restarts != 1 {
 		t.Fatalf("not restarted: %+v", st)
+	}
+}
+
+// A failed filter update must not advance either the reported addresses
+// or the comparison baseline. DNS can keep returning the same answer.
+func TestSupervisorRetryServerIPs(t *testing.T) {
+	for _, pin := range []bool{true, false} {
+		t.Run(fmt.Sprintf("pinned=%v", pin), func(t *testing.T) {
+			p := Profile{Host: "hy.example", Ports: "443", Auth: "x", PinServerIP: pin}
+			s, ch, _ := newSupervisor(t, "ok", p)
+			s.ReResolveEvery = 20 * time.Millisecond
+			a := netip.MustParseAddr("198.51.100.1")
+			b := netip.MustParseAddr("198.51.100.2")
+			c := netip.MustParseAddr("2001:db8::3")
+			initial, want := []netip.Addr{a, b}, []netip.Addr{a, c}
+			if !pin {
+				want = []netip.Addr{a, b, c}
+			}
+			var sets [][]netip.Addr
+			s.SetServerIPs = func(ips []netip.Addr) error {
+				sets = append(sets, slices.Clone(ips))
+				if len(sets) == 2 {
+					return fmt.Errorf("temporary filter error")
+				}
+				return nil
+			}
+			done := make(chan [][]netip.Addr, 1)
+			var afterFailure, afterRetry []netip.Addr
+			n := 0
+			s.Resolve = func(ctx context.Context, host string) ([]netip.Addr, error) {
+				n++
+				switch n {
+				case 1:
+					return slices.Clone(initial), nil
+				case 3:
+					afterFailure = s.Status().ServerIPs
+				case 4:
+					afterRetry = s.Status().ServerIPs
+				case 5:
+					// Dropping the pinned address must not change the
+					// effective set or cause another filter update.
+					return []netip.Addr{c}, nil
+				case 6:
+					done <- slices.Clone(sets)
+				}
+				return []netip.Addr{a, c}, nil
+			}
+			if err := s.Start(); err != nil {
+				t.Fatal(err)
+			}
+			defer s.Stop()
+			waitState(t, ch, Connected)
+			select {
+			case got := <-done:
+				if !reflect.DeepEqual(got, [][]netip.Addr{initial, want, want}) {
+					t.Errorf("exclusions: got %v, want %v followed by %v twice", got, initial, want)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("missing DNS refresh")
+			}
+			if !slices.Equal(afterFailure, initial) {
+				t.Errorf("published rejected addresses: %v", afterFailure)
+			}
+			if !slices.Equal(afterRetry, want) {
+				t.Errorf("unchanged DNS answer did not retry the update: %v", afterRetry)
+			}
+			if st := s.Status(); !slices.Equal(st.ServerIPs, want) || st.Restarts != 0 || st.State != Connected {
+				t.Errorf("after retry: servers=%v state=%v restarts=%d", st.ServerIPs, st.State, st.Restarts)
+			}
+		})
 	}
 }
 

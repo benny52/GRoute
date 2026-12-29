@@ -377,8 +377,7 @@ func (c *Controller) SaveTelegram(in TelegramInput) error {
 	}
 	c.zapretCfg = next
 	c.Log.Info("tgws: settings saved", "on", in.Enabled)
-	c.zapretApplyLocked() // the rule «Обход DPI: Telegram», the bridge
-	c.changed()
+	c.applySavedZapretLocked() // the rule «Обход DPI: Telegram», the bridge
 	if in.Enabled && c.tgErr != "" {
 		return errors.New(c.tgErr)
 	}

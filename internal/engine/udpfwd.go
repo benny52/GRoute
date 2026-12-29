@@ -22,6 +22,8 @@ type udpForwarder struct {
 	listen func(v6 bool, index uint32) (*net.UDPConn, error)
 	// resolve selects the non-TUN route for this destination (Windows).
 	resolve func(netip.Addr) (uint32, error)
+	// Wintun has no close event when another process takes over a port.
+	owner func(netip.AddrPort) (uint32, bool)
 	// deliver writes a packet into the TUN device.
 	deliver func(pkt []byte)
 	log     *slog.Logger
@@ -43,6 +45,7 @@ type fwdKey struct {
 
 type fwdSock struct {
 	index   uint32
+	owner   uint32
 	conn    *net.UDPConn
 	app     netip.AddrPort
 	last    atomic.Int64 // unix nanos
@@ -66,6 +69,10 @@ func (f *udpForwarder) init() {
 
 // send forwards one datagram of the application (a parsed UDP packet).
 func (f *udpForwarder) send(p *packet.Packet) {
+	f.sendOwned(p, 0)
+}
+
+func (f *udpForwarder) sendOwned(p *packet.Packet, owner uint32) {
 	app, dst := p.Src(), p.Dst()
 	var index uint32
 	if f.resolve != nil {
@@ -76,12 +83,11 @@ func (f *udpForwarder) send(p *packet.Packet) {
 			return
 		}
 	}
-	s := f.sock(fwdKey{app, index})
+	s := f.sock(fwdKey{app, index}, owner)
 	if s == nil {
 		f.Dropped.Add(1)
 		return
 	}
-	s.last.Store(time.Now().UnixNano())
 	if dst.Port() != 53 {
 		s.onlyDNS.Store(false)
 	}
@@ -92,9 +98,21 @@ func (f *udpForwarder) send(p *packet.Packet) {
 	f.Sent.Add(1)
 }
 
-func (f *udpForwarder) sock(key fwdKey) *fwdSock {
+func (f *udpForwarder) sock(key fwdKey, owner uint32) *fwdSock {
+	if f.owner != nil && owner == 0 {
+		var ok bool
+		if owner, ok = f.owner(key.app); !ok || owner == 0 {
+			return nil
+		}
+	}
+	var retired *fwdSock
 	f.mu.Lock()
-	defer f.mu.Unlock()
+	defer func() {
+		f.mu.Unlock()
+		if retired != nil {
+			retired.conn.Close()
+		}
+	}()
 	if f.closed {
 		return nil
 	}
@@ -103,7 +121,13 @@ func (f *udpForwarder) sock(key fwdKey) *fwdSock {
 		f.socks = map[fwdKey]*fwdSock{}
 	}
 	if s := f.socks[key]; s != nil {
-		return s
+		if s.owner == owner {
+			// Claim the socket before a concurrent sweep can retire it.
+			s.last.Store(time.Now().UnixNano())
+			return s
+		}
+		retired = s
+		delete(f.socks, key)
 	}
 	if len(f.socks) >= f.max {
 		return nil
@@ -113,7 +137,7 @@ func (f *udpForwarder) sock(key fwdKey) *fwdSock {
 		f.log.Debug("direct UDP socket not opened", "err", err)
 		return nil
 	}
-	s := &fwdSock{conn: c, app: key.app, index: key.index}
+	s := &fwdSock{conn: c, app: key.app, index: key.index, owner: owner}
 	s.onlyDNS.Store(true)
 	s.last.Store(time.Now().UnixNano())
 	f.socks[key] = s
@@ -129,14 +153,33 @@ func (f *udpForwarder) read(s *fwdSock) {
 			f.remove(s)
 			return
 		}
-		from = netip.AddrPortFrom(from.Addr().Unmap(), from.Port())
-		if from.Addr().Is4() != s.app.Addr().Is4() {
-			continue
-		}
-		s.last.Store(time.Now().UnixNano())
-		f.Recv.Add(1)
-		f.deliver(packet.BuildUDP(from, s.app, buf[:n]))
+		f.reply(s, from, buf[:n])
 	}
+}
+
+func (f *udpForwarder) reply(s *fwdSock, from netip.AddrPort, payload []byte) {
+	from = netip.AddrPortFrom(from.Addr().Unmap(), from.Port())
+	if from.Addr().Is4() != s.app.Addr().Is4() {
+		return
+	}
+	if f.owner != nil {
+		// The old process's socket can still receive before a new owner
+		// sends anything. Reject its replies before DNS learning or TUN.
+		if pid, ok := f.owner(s.app); !ok || pid != s.owner {
+			f.Dropped.Add(1)
+			return
+		}
+	}
+	f.mu.Lock()
+	if f.closed || f.socks[fwdKey{s.app, s.index}] != s {
+		f.mu.Unlock()
+		f.Dropped.Add(1)
+		return
+	}
+	s.last.Store(time.Now().UnixNano())
+	f.mu.Unlock()
+	f.Recv.Add(1)
+	f.deliver(packet.BuildUDP(from, s.app, payload))
 }
 
 func (f *udpForwarder) remove(s *fwdSock) {
@@ -153,18 +196,21 @@ func (f *udpForwarder) remove(s *fwdSock) {
 func (f *udpForwarder) sweep(now time.Time) {
 	f.mu.Lock()
 	var idle []*fwdSock
-	for _, s := range f.socks {
+	for key, s := range f.socks {
 		limit := f.idle
 		if s.onlyDNS.Load() {
 			limit = f.dnsIdle
 		}
 		if now.Sub(time.Unix(0, s.last.Load())) > limit {
+			// Detach the whole batch before a slow close. A new
+			// datagram must never pick a socket queued for close.
+			delete(f.socks, key)
 			idle = append(idle, s)
 		}
 	}
 	f.mu.Unlock()
 	for _, s := range idle {
-		f.remove(s)
+		s.conn.Close()
 	}
 }
 

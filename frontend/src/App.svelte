@@ -95,6 +95,7 @@
     openSetup();
   }
   let actionError = $state('');
+  let statusError = $state('');
   let updates = $state<Updates | null>(null);
   let notice = $state('');
   let showUpdate = $state(false);
@@ -115,8 +116,9 @@
       ui.status = await api.Status();
       noteSettingsRev(ui.status.settingsRev);
       pruneSubAcks(ui.status); // subinfo: only after a successful poll
+      statusError = '';
     } catch (e) {
-      actionError = errText(e);
+      statusError = errText(e);
     }
   }
 
@@ -168,10 +170,12 @@
     }
   }
 
+  let updateRequest = 0;
   async function refreshUpdates() {
+    const request = ++updateRequest;
     try {
       const u = await api.Updates();
-      updates = u;
+      if (request === updateRequest) updates = u;
     } catch {}
   }
 
@@ -180,6 +184,7 @@
       const version = await api.ResumeAppUpdate();
       if (!version) return;
       const result = await api.CheckUpdates();
+      ++updateRequest;
       updates = result;
       if (result.app?.version !== version) {
         actionError = result.appError || 'Предложение обновления изменилось. Проверьте обновления в настройках.';
@@ -325,11 +330,16 @@
   let xrayLater = $state(false);
   const hasVLESS = $derived(ui.profiles.some((p) => p.protocol === 'vless'));
   const availableUpdates = $derived([
-    !ui.portable && updates?.app,
+    updates?.app && !updates.appSkipped,
     !updates?.coreError && updates?.coreUpdate,
     !updates?.xray?.error && updates?.xray?.update,
     !updates?.awg?.error && updates?.awg?.update,
   ].filter(Boolean).length);
+  function badge(id: string) {
+    if (id === 'rules') return st?.warnings?.length ?? 0;
+    if (id === 'subs') return subAlerts().length;
+    return id === 'settings' ? availableUpdates : 0;
+  }
   async function installXray() {
     xrayInstalling = true;
     try {
@@ -356,14 +366,23 @@
       <img class="logo" src={brandIcon} alt="" width="30" height="30" />
       GRoute
     </div>
+    <div class="compact-nav">
+      <select aria-label="Раздел" value={page} onchange={(e) => go(e.currentTarget.value)}>
+        {#each shown as p (p.id)}
+          {@const count = badge(p.id)}
+          <option value={p.id}>{p.label}{count ? ' (' + count + ')' : ''}</option>
+        {/each}
+      </select>
+    </div>
     <nav>
       {#each shown as p (p.id)}
+        {@const count = badge(p.id)}
         <button class="nav" class:active={page === p.id} onclick={() => go(p.id)}>
           <Icon name={p.icon} />
           <span>{p.label}</span>
-          {#if p.id === 'rules' && st?.warnings?.length}<span class="count warn">{st.warnings.length}</span>{/if}
-          {#if p.id === 'settings' && availableUpdates}<span class="count">{availableUpdates}</span>{/if}
-          {#if p.id === 'subs' && subAlerts().length}<span class="count warn" title="Подписки, которые скоро закончатся или закончились">{subAlerts().length}</span>{/if}
+          {#if count}
+            <span class="count" class:warn={p.id !== 'settings'} title={p.id === 'subs' ? 'Подписки, которые скоро закончатся или закончились' : undefined}>{count}</span>
+          {/if}
         </button>
       {/each}
     </nav>
@@ -375,6 +394,8 @@
     <button
       class="nav privacy"
       class:on={ui.privacy}
+      aria-label="Скрыть данные"
+      aria-pressed={ui.privacy}
       onclick={() => setPrivacy(!ui.privacy)}
       title="Скрыть IP-адреса, сайты, адреса серверов и ссылки подписок (для скриншотов и отправки логов)"
     >
@@ -387,6 +408,9 @@
     <div class="banners">
       {#if actionError}
         <div class="note error row"><span class="grow">{hide(actionError)}</span><button class="icon" onclick={() => (actionError = '')}><Icon name="x" size={16} /></button></div>
+      {/if}
+      {#if statusError}
+        <div class="note error row"><span class="grow">{hide(statusError)}</span><button class="icon" onclick={() => (statusError = '')}><Icon name="x" size={16} /></button></div>
       {/if}
       {#if notice}
         <div class="note ok row"><span class="grow">{notice}</span><button class="icon" onclick={() => (notice = '')}><Icon name="x" size={16} /></button></div>
@@ -448,6 +472,7 @@
       {/if}
     </div>
 
+    {#key page}
     <div class="page">
       {#key ui.reloadKey}
       {#if page === 'home'}
@@ -477,6 +502,7 @@
       {/if}
       {/key}
     </div>
+    {/key}
   </main>
   <Toasts />
 </div>
@@ -499,7 +525,9 @@
 {:else if setup}
   <Setup {go} {savedBeforeSetup} onclose={() => (setup = false)} />
 {:else if showUpdate && updates?.app}
-  <UpdateDialog {updates} resume={resumedVersion} onclose={() => { showUpdate = false; resumedVersion = ''; }} onchange={refreshUpdates} />
+  {#key updates.app.version}
+    <UpdateDialog {updates} resume={resumedVersion} onclose={() => { showUpdate = false; resumedVersion = ''; }} onchange={refreshUpdates} />
+  {/key}
 {/if}
 
 <style>
@@ -519,7 +547,9 @@
   .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 16px; padding: 4px 8px 16px; letter-spacing: 0.2px; }
   .logo { flex: none; }
 
-  nav { display: flex; flex-direction: column; gap: 2px; }
+  .compact-nav { display: none; }
+  nav { display: flex; flex-direction: column; gap: 2px; min-height: 0; overflow-y: auto; }
+  .brand, .nav, .side-status { flex: none; }
 
   .nav {
     justify-content: flex-start;
@@ -554,9 +584,48 @@
 
   .privacy.on { color: var(--accent); }
 
-  main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
-  .banners { padding: 0 28px; }
-  .banners:not(:empty) { padding-top: 14px; }
-  .banners .note { margin: 0 0 8px; }
+  main { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+  .banners { padding-inline: 28px; max-height: 35%; overflow: auto; }
+  .banners .note { margin: 0 0 8px; overflow-wrap: anywhere; }
+  .banners .note:first-child { margin-top: 14px; }
+  .banners .grow { flex-basis: 220px; }
   .page { flex: 1; min-height: 0; overflow: auto; padding: 24px 28px 28px; }
+
+  /* The window height includes the macOS title bar. Leave the status and
+     privacy toggle in view even if the section list needs to scroll. */
+  @media (max-height: 700px) {
+    aside { padding-block: 10px; gap: 2px; }
+    .brand { padding-block: 0 6px; }
+    nav { gap: 1px; }
+    .nav { padding-block: clamp(4px, calc(4vh - 17px), 9px); }
+    .side-status { padding-block: 6px; }
+    .page { padding-block: 16px; }
+  }
+
+  @media (max-width: 800px) {
+    .app { flex-direction: column; }
+    aside {
+      width: 100%;
+      flex-direction: row;
+      align-items: center;
+      padding: 8px 12px;
+      gap: 8px;
+      border: 0;
+      border-bottom: 1px solid var(--border);
+    }
+    nav, aside > .grow { display: none; }
+    .brand { padding: 0; }
+    .compact-nav { display: block; flex: 1; min-width: 0; }
+    .compact-nav select { width: 100%; max-width: 250px; }
+    .privacy { width: auto; }
+    .page { padding: 16px; }
+    .banners { padding-inline: 16px; }
+  }
+  @media (max-width: 600px) {
+    .brand, .privacy span { display: none; }
+    .privacy, .side-status { padding: 7px; }
+    .side-status { max-width: 48%; gap: 6px; }
+    .page { padding: 12px; }
+    .banners { padding-inline: 12px; }
+  }
 </style>

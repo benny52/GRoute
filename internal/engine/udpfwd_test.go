@@ -3,6 +3,7 @@ package engine
 import (
 	"net"
 	"net/netip"
+	"sync"
 	"testing"
 	"time"
 
@@ -70,5 +71,64 @@ func TestUDPForwarder(t *testing.T) {
 	f.send(&p)
 	if f.Dropped.Load() != 1 {
 		t.Fatal("sent after close")
+	}
+}
+
+// While the OS is closing an idle socket, a new datagram must not reuse
+// another socket about to be closed in the same sweep.
+func TestUDPForwarderDuringSweep(t *testing.T) {
+	f := &udpForwarder{listen: func(bool, uint32) (*net.UDPConn, error) {
+		return net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	}}
+	defer f.close()
+	apps := []netip.AddrPort{
+		netip.MustParseAddrPort("198.18.0.1:5000"),
+		netip.MustParseAddrPort("198.18.0.1:5001"),
+	}
+	// Hold both descriptors so whichever close comes first must wait.
+	hold := make(chan struct{})
+	release := sync.OnceFunc(func() { close(hold) })
+	defer release()
+	for _, app := range apps {
+		s := f.sock(fwdKey{app, 7}, 0)
+		if s == nil {
+			t.Fatal("no socket")
+		}
+		s.last.Store(time.Now().Add(-2 * time.Minute).UnixNano())
+		raw, err := s.conn.SyscallConn()
+		if err != nil {
+			t.Fatal(err)
+		}
+		ready := make(chan struct{})
+		go func() {
+			raw.Control(func(uintptr) { close(ready); <-hold })
+		}()
+		select {
+		case <-ready:
+		case <-time.After(3 * time.Second):
+			t.Fatal("could not hold socket")
+		}
+	}
+	done := make(chan struct{})
+	go func() {
+		f.sweep(time.Now())
+		close(done)
+	}()
+	until := time.Now().Add(3 * time.Second)
+	for f.len() == len(apps) && time.Now().Before(until) {
+		time.Sleep(time.Millisecond)
+	}
+	if f.len() == len(apps) {
+		t.Fatal("sweep did not start")
+	}
+	for _, app := range apps {
+		if f.sock(fwdKey{app, 7}, 0) == nil {
+			t.Fatal("no replacement socket")
+		}
+	}
+	release()
+	<-done
+	if n := f.len(); n != len(apps) {
+		t.Fatalf("sweep left %d of %d active sockets", n, len(apps))
 	}
 }

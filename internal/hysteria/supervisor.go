@@ -91,8 +91,7 @@ type Supervisor struct {
 	cancel    context.CancelFunc
 	done      chan struct{}
 	available atomic.Bool
-	kick      chan restart // current run's restart request
-	probing   atomic.Bool
+	onRefused func(string) // captured with socks, valid only for its child
 	// pinFailed is the pinned IP of the last run that never connected: the
 	// next run pins another address. Used by the loop goroutine only.
 	pinFailed netip.Addr
@@ -146,14 +145,14 @@ func (s *Supervisor) Available() bool { return s.available.Load() }
 // Dial implements relay.Tunnel.
 func (s *Supervisor) Dial(ctx context.Context, dst socks5.Addr) (net.Conn, error) {
 	s.mu.Lock()
-	c, kick := s.socks, s.kick
+	c, onRefused := s.socks, s.onRefused
 	s.mu.Unlock()
 	if c.Server == "" {
 		return nil, errors.New("hysteria: not running")
 	}
 	conn, err := c.Connect(ctx, dst)
-	if err != nil && isRefused(err) {
-		s.checkSOCKS(c.Server, kick)
+	if err != nil && isRefused(err) && onRefused != nil {
+		onRefused(c.Server)
 	}
 	return conn, err
 }
@@ -172,14 +171,14 @@ func (s *Supervisor) UDPAvailable() bool {
 // UDPAssociate opens a SOCKS5 UDP association through Hysteria.
 func (s *Supervisor) UDPAssociate(ctx context.Context) (*socks5.UDPAssoc, error) {
 	s.mu.Lock()
-	c, kick := s.socks, s.kick
+	c, onRefused := s.socks, s.onRefused
 	s.mu.Unlock()
 	if c.Server == "" {
 		return nil, errors.New("hysteria: not running")
 	}
 	a, err := c.UDPAssociate(ctx)
-	if err != nil && isRefused(err) {
-		s.checkSOCKS(c.Server, kick)
+	if err != nil && isRefused(err) && onRefused != nil {
+		onRefused(c.Server)
 	}
 	return a, err
 }
@@ -188,32 +187,46 @@ func (s *Supervisor) UDPAssociate(ctx context.Context) (*socks5.UDPAssoc, error)
 // if the local port stays closed, Hysteria is restarted on a new one
 // instead of rejecting every tunneled connection until the user
 // reconnects.
-func (s *Supervisor) checkSOCKS(addr string, kick chan restart) {
-	if kick == nil || !s.available.Load() || !s.probing.CompareAndSwap(false, true) {
-		return
-	}
-	go func() {
-		defer s.probing.Store(false)
-		for range 3 {
-			time.Sleep(300 * time.Millisecond)
-			if dialOK(addr) {
-				return
-			}
+func checkSOCKS(ctx context.Context, addr string, kick chan<- restart) {
+	for range 3 {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(300 * time.Millisecond):
 		}
+		if socksReady(ctx, addr) {
+			return
+		}
+	}
+	if ctx.Err() == nil {
 		select {
 		case kick <- restart{ErrPortBusy, "Локальный порт SOCKS5 перестал отвечать, перезапуск Hysteria"}:
 		default:
 		}
-	}()
+	}
 }
 
-func dialOK(addr string) bool {
-	c, err := net.DialTimeout("tcp", addr, time.Second)
+func socksReady(ctx context.Context, addr string) bool {
+	d := net.Dialer{Deadline: time.Now().Add(time.Second)}
+	c, err := d.DialContext(ctx, "tcp", addr)
 	if err != nil {
 		return false
 	}
 	defer c.Close()
-	return !selfConnected(c)
+	if selfConnected(c) || c.SetDeadline(d.Deadline) != nil {
+		return false
+	}
+	stop := context.AfterFunc(ctx, func() { c.Close() })
+	defer stop()
+	// Another listener can claim the port between selection and startup.
+	// All supervised inbounds use SOCKS5 with username/password. Check the
+	// method selection only, without sending credentials or a destination.
+	if _, err := c.Write([]byte{5, 1, 2}); err != nil {
+		return false
+	}
+	var reply [2]byte
+	_, err = io.ReadFull(c, reply[:])
+	return err == nil && reply == [2]byte{5, 2} && ctx.Err() == nil
 }
 
 // selfConnected: the connection is to itself. Dialing a loopback port that
@@ -230,20 +243,16 @@ func selfConnected(c net.Conn) bool {
 // port. Hysteria connects to the server first and opens the port after
 // that, so "connected to server" alone does not mean it can take traffic.
 func waitListening(ctx context.Context, addr string, limit time.Duration) bool {
-	deadline := time.Now().Add(limit)
-	for {
-		if dialOK(addr) {
-			return true
-		}
-		if time.Now().After(deadline) {
-			return false
-		}
+	ctx, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
+	for !socksReady(ctx, addr) {
 		select {
 		case <-ctx.Done():
 			return false
 		case <-time.After(100 * time.Millisecond):
 		}
 	}
+	return true
 }
 
 // isRefused reports a TCP connection refused (nothing listens on the port).
@@ -428,12 +437,23 @@ func (s *Supervisor) runOnce(ctx context.Context) (time.Duration, ErrorKind, str
 		opts.ServerIP = pinned.String()
 	}
 	var cfg []byte
+	var hop *portRelay
+	var closeHop func()
 	if vl {
 		port, _ := VLESSPort(s.Profile.Ports)
 		cfg, err = vless.Config(s.Profile.VLESS, vless.Run{Host: s.Profile.Host, Port: port, Dial: pinned,
 			SOCKSListen: opts.SOCKSListen, SOCKSUsername: user, SOCKSPassword: pass})
 	} else {
-		cfg, err = BuildConfig(&s.Profile, opts)
+		profile := s.Profile
+		hop, err = preparePortRelay(&profile, &opts)
+		if err != nil {
+			return 0, ErrOther, "Не удалось подготовить смену портов: " + err.Error()
+		}
+		if hop != nil {
+			closeHop = sync.OnceFunc(hop.close)
+			defer closeHop()
+		}
+		cfg, err = BuildConfig(&profile, opts)
 	}
 	if err != nil {
 		return 0, ErrConfig, "Ошибка в профиле: " + err.Error()
@@ -445,7 +465,6 @@ func (s *Supervisor) runOnce(ctx context.Context) (time.Duration, ErrorKind, str
 	// another profile's config (wrong server, clashing SOCKS5 port).
 	cfgPath := filepath.Join(s.RunDir, configName(vl))
 	s.socks = socks5.Client{Server: opts.SOCKSListen, Username: user, Password: pass}
-	s.kick = kick
 	s.status.SOCKS = opts.SOCKSListen
 	s.mu.Unlock()
 	releaseCfg, err := writeSecretFile(cfgPath, cfg)
@@ -484,6 +503,9 @@ func (s *Supervisor) runOnce(ctx context.Context) (time.Duration, ErrorKind, str
 		return 0, ErrOther, "Не удалось запустить " + exe + ": " + err.Error()
 	}
 
+	if hop != nil {
+		hop.start(proc.ownsUDP, kick)
+	}
 	var (
 		connectedAt time.Time
 		lastKind    = ErrOther
@@ -491,10 +513,26 @@ func (s *Supervisor) runOnce(ctx context.Context) (time.Duration, ErrorKind, str
 		lastUDP     bool
 		evMu        sync.Mutex
 		listening   atomic.Bool
+		probing     atomic.Bool
 		probes      sync.WaitGroup
 	)
 	runCtx, stopProbes := context.WithCancel(ctx)
 	defer stopProbes()
+	s.mu.Lock()
+	s.onRefused = func(addr string) {
+		// A dial from this child may finish after a new one has started.
+		// Register under the same lock as stopProbes, before probes.Wait.
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if runCtx.Err() != nil || !s.available.Load() || !probing.CompareAndSwap(false, true) {
+			return
+		}
+		probes.Go(func() {
+			defer probing.Store(false)
+			checkSOCKS(runCtx, addr, kick)
+		})
+	}
+	s.mu.Unlock()
 	// The run's end cancels runCtx under s.mu: a probe or a log line that
 	// reports connected after it must not make the dead process available.
 	setConnected := func(udp bool) {
@@ -636,7 +674,16 @@ func (s *Supervisor) runOnce(ctx context.Context) (time.Duration, ErrorKind, str
 	}
 
 	exited := make(chan error, 1)
-	go func() { exited <- proc.Wait(); pw.Close() }()
+	go func() {
+		err := proc.Wait()
+		if closeHop != nil {
+			// Stop forwarding as soon as the child exits, even while the
+			// supervisor is resolving DNS or waiting for the probes to stop.
+			closeHop()
+		}
+		exited <- err
+		pw.Close()
+	}()
 
 	var ticker <-chan time.Time
 	if !s.Profile.HostIsIP() {
@@ -649,6 +696,7 @@ func (s *Supervisor) runOnce(ctx context.Context) (time.Duration, ErrorKind, str
 		ticker = t.C
 	}
 
+	desired := ips
 	var waitErr error
 	restartReason, restartKind := "", ErrOther
 wait:
@@ -665,46 +713,40 @@ wait:
 			proc.Kill()
 		case <-ticker:
 			newIPs, err := s.resolve(ctx)
-			if err != nil || slices.Equal(newIPs, ips) {
+			if ctx.Err() != nil {
 				continue
 			}
-			union := slices.Concat(newIPs, ips)
-			slices.SortFunc(union, netip.Addr.Compare)
-			union = slices.Compact(union)
-			if !pinned.IsValid() {
-				// Hysteria resolves the host itself, and HyRoute cannot
-				// tell which address seen during this run it connected
-				// to: the exclusion only grows until the process restarts.
-				if len(union) > len(ips) {
-					ips = union
-					if s.SetServerIPs != nil {
-						s.SetServerIPs(ips)
-					}
-					s.setStatus(func(st *Status) { st.ServerIPs = ips })
+			if err == nil {
+				// Without a pin the child resolves the host itself and
+				// may use any address seen during the run. With a pin
+				// only that address must survive a change of DNS pool.
+				keep := desired
+				if pinned.IsValid() {
+					keep = []netip.Addr{pinned}
 				}
+				desired = slices.Concat(newIPs, keep)
+				slices.SortFunc(desired, netip.Addr.Compare)
+				desired = slices.Compact(desired)
+			}
+			if slices.Equal(desired, ips) {
 				continue
 			}
-			// The pinned IP stays excluded while this process uses it. An
-			// answer without it (a DNS pool that hands out a subset, short
-			// TTLs) is no reason to cut every connection: a server that is
-			// really gone Hysteria reports itself (Lost, then a restart),
-			// and the next start pins an address of the new set.
-			if s.SetServerIPs != nil {
-				s.SetServerIPs(union)
+			// A failed filter swap leaves the old exclusions in place.
+			// Retry on the next tick even if the DNS answer is unchanged.
+			if s.SetServerIPs != nil && s.SetServerIPs(desired) != nil {
+				continue
 			}
-			ips = newIPs
-			if !slices.Contains(ips, pinned) {
-				ips = append(slices.Clone(ips), pinned)
-				slices.SortFunc(ips, netip.Addr.Compare)
-			}
+			ips = desired
+			s.setStatus(func(st *Status) { st.ServerIPs = ips })
 		}
 	}
 	s.mu.Lock()
 	stopProbes()
+	s.onRefused = nil
 	s.available.Store(false)
 	s.mu.Unlock()
+	<-readDone // the last log line can still register the startup probe
 	probes.Wait()
-	<-readDone
 
 	evMu.Lock()
 	defer evMu.Unlock()
@@ -814,6 +856,7 @@ func randomString(n int) string {
 
 // process is the minimal view of a started child.
 type process interface {
+	ownsUDP(local netip.AddrPort) bool
 	Wait() error
 	Kill() error
 }

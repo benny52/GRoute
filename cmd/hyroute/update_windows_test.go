@@ -5,8 +5,22 @@ import (
 	"os"
 	"testing"
 
+	"github.com/lardan099/hyroute/internal/app"
 	"github.com/lardan099/hyroute/internal/update"
 )
+
+func TestVersionedDownloadDuringInstall(t *testing.T) {
+	g := &GUI{ctl: &app.Controller{}}
+	g.updating.Store(true)
+	for _, download := range []func() error{
+		g.DownloadAppUpdate,
+		func() error { return g.DownloadAppVersion("0.1.10") },
+	} {
+		if err := download(); err != errUpdateBusy || !g.updating.Load() {
+			t.Fatalf("download was not rejected by the installation lock: %v", err)
+		}
+	}
+}
 
 // Exercise the real GRoute helper under the test process's elevation level.
 // A plain user mutex is intentionally ignored by the legacy global updater.

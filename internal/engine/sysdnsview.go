@@ -15,8 +15,9 @@ import (
 // waits for the OS.
 type SysDNSView struct {
 	snap    func() (sysdns.Info, error) // sysdns.Snapshot on Windows; tests inject a fake
-	cur     atomic.Pointer[sysdns.Info]
+	cur     atomic.Pointer[dnsSnapshot]
 	running atomic.Bool
+	pending atomic.Bool  // a network change needs a read after the current one
 	last    atomic.Int64 // unix nanos of the last refresh start
 	// starts numbers the refreshes as they start; finished is the highest
 	// number of one that finished (stored a snapshot or failed). A clock
@@ -27,6 +28,13 @@ type SysDNSView struct {
 	log      *slog.Logger
 	// done is called after each background refresh (tests).
 	done func()
+}
+
+// A synchronous Refresh can overlap a background read. Order successful
+// snapshots by start, independently of finished (which includes failures).
+type dnsSnapshot struct {
+	id   uint64
+	info sysdns.Info
 }
 
 // kickGap is the least time between two background refreshes.
@@ -46,7 +54,10 @@ func (v *SysDNSView) Get() *sysdns.Info {
 	if v == nil {
 		return nil
 	}
-	return v.cur.Load()
+	if s := v.cur.Load(); s != nil {
+		return &s.info
+	}
+	return nil
 }
 
 // Local reports a name under a local namespace of the last snapshot.
@@ -61,15 +72,33 @@ func (v *SysDNSView) Kick() {
 	if last := v.last.Load(); last != 0 && v.now().Sub(time.Unix(0, last)) < kickGap {
 		return
 	}
+	v.startRefresh()
+}
+
+// networkChanged bypasses the throttle for a known interface or gateway
+// change. Coalesce changes during an OS read into one follow-up read.
+func (v *SysDNSView) networkChanged() {
+	if v == nil || v.snap == nil {
+		return
+	}
+	v.pending.Store(true)
+	v.startRefresh()
+}
+
+func (v *SysDNSView) startRefresh() {
 	if !v.running.CompareAndSwap(false, true) {
 		return
 	}
+	v.pending.Store(false)
 	v.last.Store(v.now().UnixNano())
 	id := v.starts.Add(1)
 	go func() {
 		v.refresh(id)
 		// Before done: a Kick right after it may start the next refresh.
 		v.running.Store(false)
+		if v.pending.Load() {
+			v.startRefresh()
+		}
 		if v.done != nil {
 			v.done()
 		}
@@ -107,17 +136,7 @@ func (v *SysDNSView) Fresh(mark uint64, d time.Duration) bool {
 		if v.finished.Load() > mark {
 			return true
 		}
-		if v.running.CompareAndSwap(false, true) {
-			v.last.Store(v.now().UnixNano())
-			id := v.starts.Add(1)
-			go func() {
-				v.refresh(id)
-				v.running.Store(false)
-				if v.done != nil {
-					v.done()
-				}
-			}()
-		}
+		v.startRefresh()
 		if time.Now().After(deadline) {
 			return false
 		}
@@ -139,5 +158,14 @@ func (v *SysDNSView) refresh(id uint64) {
 	if err != nil {
 		v.log.Debug("local DNS namespaces not read completely", "err", err)
 	}
-	v.cur.Store(&info)
+	next := &dnsSnapshot{id: id, info: info}
+	for {
+		cur := v.cur.Load()
+		if cur != nil && cur.id >= id {
+			return
+		}
+		if v.cur.CompareAndSwap(cur, next) {
+			return
+		}
+	}
 }

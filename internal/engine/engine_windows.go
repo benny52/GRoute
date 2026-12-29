@@ -234,7 +234,13 @@ func New(cfg Config) *Engine {
 	e := &Engine{cfg: cfg, log: cfg.Log, mains: make(map[*divert.Handle]bool), loops: make(map[*loopState]struct{})}
 	if cfg.Options.WindowsTUN {
 		e.tun = &windowsTUN{}
-		e.tun.fwd = &udpForwarder{resolve: e.tun.network.outbound, listen: listenTunUDP, deliver: e.deliverTun, log: cfg.Log}
+		e.tun.fwd = &udpForwarder{
+			resolve: e.tun.network.outbound, listen: listenTunUDP, deliver: e.deliverTun, log: cfg.Log,
+			owner: func(app netip.AddrPort) (uint32, bool) {
+				// Windows UDP ownership is local, independent of the remote.
+				return e.OwnerFallback(packet.ProtoUDP, app, netip.AddrPort{})
+			},
+		}
 	}
 	e.Core = NewCore(cfg.Options, cfg.Tunnels, procinfo.NewCache(), e.inject)
 	e.Core.Log = cfg.Log
@@ -242,6 +248,7 @@ func New(cfg Config) *Engine {
 	e.Core.SystemDNS = (&systemDNS{}).Has
 	e.Core.IPv4Route = (&ipv4Route{}).Has
 	if e.tun != nil {
+		e.Core.directUDP = e.sendTunUDP
 		e.Core.IPv4Route = func() bool {
 			_, err := e.tun.network.outbound(netip.AddrFrom4([4]byte{1, 1, 1, 1}))
 			return err == nil

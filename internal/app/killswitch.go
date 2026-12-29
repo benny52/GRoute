@@ -164,8 +164,11 @@ func (c *Controller) routingStopped(release bool) {
 		return
 	}
 	if release && !c.ks.hold {
-		c.releaseLocked()
-		return
+		if err := c.releaseLocked(); err == nil {
+			return
+		}
+		// Routing is stopping even if Release failed. Retire the pass
+		// as on an unexpected stop, so the user can retry unblocking.
 	}
 	if c.ks.armed {
 		if err := c.KillSwitch.Close(); err != nil {

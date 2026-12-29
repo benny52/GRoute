@@ -282,9 +282,9 @@
           <Icon name="star" size={18} />
         </span>{/if}
         <div class="grow info">
-          <div class="name ellipsis">{hide(p.name)}</div>
+          <div class="name ellipsis" title={hide(p.name)}>{hide(p.name)}</div>
           <div class="meta">
-            <span class="mono ellipsis">{hide(p.server)}</span>
+            <span class="mono ellipsis" title={hide(p.server)}>{hide(p.server)}</span>
             {#if p.source}<span class="badge" title={hide(p.sourceName)}><Icon name="rss" size={11} /><span>{hide(p.sourceName)}</span></span>{/if}
             {#if p.missing}<span class="badge warn-b" title="Сервер пропал из подписки, но его используют правила">нет в подписке</span>{/if}
             {#if p.duplicateOf && p.duplicateSub && !p.source}

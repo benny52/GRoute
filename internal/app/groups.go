@@ -57,8 +57,9 @@ type groupsState struct {
 
 // probeRun is one «Проверить» of a group; a second call waits for it.
 type probeRun struct {
-	done  chan struct{}
-	notes map[string]string // member -> «не проверен: …» / «нет результата за 60 с»
+	done   chan struct{}
+	cancel context.CancelFunc
+	notes  map[string]string // member -> «не проверен: …» / «нет результата за 60 с»
 }
 
 // Test hooks.
@@ -140,8 +141,13 @@ func (c *Controller) syncGroupsLocked() {
 		}
 	}
 	c.groupsRT.SetGroups(list)
-	_, every := c.groupsFile.Probe.Effective()
-	c.groupsRT.SetInterval(every)
+	if c.groupsRT.ConfigureProbe(c.groupsFile.Probe) {
+		clear(c.scanned)
+		for _, run := range c.probing {
+			run.cancel()
+		}
+		clear(c.probing)
+	}
 }
 
 // existingLocked keeps the IDs that are servers.
@@ -856,11 +862,8 @@ func (c *Controller) groupStatusLocked(st *Status) groupStatus {
 	for _, id := range set.Profiles() {
 		direct[id] = true
 	}
-	for _, p := range c.proxies {
-		if p.Enabled {
-			direct[c.proxyProfileLocked(p)] = true
-		}
-	}
+	// A dedicated proxy does not make its server a separate rule target.
+	// Report failures of that listener independently of the group's health.
 	for _, gid := range used {
 		g := c.groupLocked(gid)
 		if g == nil {
@@ -897,16 +900,20 @@ func (c *Controller) mainGroupBrief(gs groupStatus, s Session) *GroupBrief {
 // groupsDownStatus turns the state into tunnel-down for every running
 // group that is down and adds its message.
 func (c *Controller) groupsDownStatus(st *Status, gs groupStatus, s Session, msgs *[]string) {
-	if gm := c.groupsDown(gs, s, st.Tunnels); len(gm) > 0 {
+	gm, starting := c.groupsDown(gs, s, st.Tunnels)
+	if len(gm) > 0 {
 		st.State = "tunnel-down"
 		*msgs = append(*msgs, gm...)
+	} else if starting && st.State == "connected" {
+		st.State = "connecting"
 	}
 }
 
 // groupsDown: the running groups none of whose members can carry traffic
 // (each failed, or reconnecting after it worked). A group still starting
 // is not down.
-func (c *Controller) groupsDown(gs groupStatus, s Session, ts []tunnels.Status) []string {
+func (c *Controller) groupsDown(gs groupStatus, s Session, ts []tunnels.Status) ([]string, bool) {
+	starting := false
 	byID := map[string]tunnels.Status{}
 	for _, t := range ts {
 		byID[t.ID] = t
@@ -917,13 +924,18 @@ func (c *Controller) groupsDown(gs groupStatus, s Session, ts []tunnels.Status) 
 		if !ok {
 			continue
 		}
-		isDown := true
+		ready, pending := false, false
 		for _, m := range ms {
 			if t, ok := byID[m]; ok && !down(t) {
-				isDown = false
+				if t.State == "connected" {
+					ready = true
+					break
+				}
+				pending = true
 			}
 		}
-		if !isDown {
+		if ready || pending {
+			starting = starting || !ready
 			continue
 		}
 		msg := fmt.Sprintf("Группа «%s»: все серверы недоступны", gs.names[gid])
@@ -932,7 +944,7 @@ func (c *Controller) groupsDown(gs groupStatus, s Session, ts []tunnels.Status) 
 		}
 		out = append(out, msg)
 	}
-	return out
+	return out, starting
 }
 
 // explainGroup completes an explanation whose winner is a group: the
@@ -1078,7 +1090,9 @@ func (c *Controller) ProbeGroup(id string) (GroupView, error) {
 		<-run.done
 		return c.groupView(id, run.notes)
 	}
-	run := &probeRun{done: make(chan struct{}), notes: map[string]string{}}
+	ctx, cancel := context.WithTimeout(context.Background(), probeGroupBudget)
+	defer cancel()
+	run := &probeRun{done: make(chan struct{}), cancel: cancel, notes: map[string]string{}}
 	c.probing[id] = run
 	sess := c.sess
 	var members []hysteria.Profile
@@ -1095,15 +1109,30 @@ func (c *Controller) ProbeGroup(id string) (GroupView, error) {
 	c.mu.Unlock()
 	defer func() {
 		c.mu.Lock()
-		delete(c.probing, id)
+		if c.probing[id] == run {
+			delete(c.probing, id)
+		}
 		c.mu.Unlock()
 		close(run.done)
 	}()
 	rawURL, _ := probe.Effective()
-	ctx, cancel := context.WithTimeout(context.Background(), probeGroupBudget)
-	defer cancel()
 	var mu sync.Mutex
 	note := func(m, text string) { mu.Lock(); run.notes[m] = text; mu.Unlock() }
+	probeMember := func(member string, dial func(context.Context, socks5.Addr) (net.Conn, error)) {
+		report := c.groupsRT.BeginProbeFor(member, rawURL)
+		if report == nil {
+			return
+		}
+		rtt, err := groups.ProbeOnce(ctx, dial, rawURL, nil)
+		switch {
+		case ctx.Err() != nil || errors.Is(err, groups.ErrCanceled):
+			note(member, "нет результата за 60 с")
+		case errors.Is(err, groups.ErrNotRunning):
+			note(member, "не проверен: сервер не подключён")
+		default:
+			report(rtt, err)
+		}
+	}
 	var wg sync.WaitGroup
 	sem := make(chan struct{}, groups.ProbeGroupWorkers)
 	var roomMu sync.Mutex
@@ -1114,10 +1143,9 @@ func (c *Controller) ProbeGroup(id string) (GroupView, error) {
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				rtt, err := groups.ProbeOnce(ctx, func(ctx context.Context, dst socks5.Addr) (net.Conn, error) {
+				probeMember(p.ID, func(ctx context.Context, dst socks5.Addr) (net.Conn, error) {
 					return c.probeDial(ctx, p.ID, dst)
-				}, rawURL, nil)
-				c.noteGroupProbe(ctx, p.ID, rtt, err, note)
+				})
 			}()
 			continue
 		}
@@ -1157,58 +1185,24 @@ func (c *Controller) ProbeGroup(id string) (GroupView, error) {
 				}
 				return
 			}
-			rtt, err := groups.ProbeOnce(ctx, func(ctx context.Context, dst socks5.Addr) (net.Conn, error) {
+			probeMember(p.ID, func(ctx context.Context, dst socks5.Addr) (net.Conn, error) {
 				cl := ep.SOCKS()
 				return cl.Connect(ctx, dst)
-			}, rawURL, nil)
-			// The same server and egress: the result counts; a temporary
-			// endpoint never reports health or dials.
-			c.noteGroupProbe(ctx, p.ID, rtt, err, note)
+			})
 		}()
 	}
 	wg.Wait()
+	if errors.Is(ctx.Err(), context.Canceled) {
+		clear(run.notes) // target changed, no timeout to show on the new URL
+	}
 	c.Log.Info("server group checked", "group", name, "members", len(members))
 	c.changed()
 	return c.groupView(id, run.notes)
 }
 
-// noteGroupProbe records a check's probe; one cut by the budget, or not
-// sent because the member is not connected, is not.
-func (c *Controller) noteGroupProbe(ctx context.Context, member string, rtt time.Duration, err error, note func(m, text string)) {
-	if ctx.Err() != nil || errors.Is(err, groups.ErrCanceled) {
-		note(member, "нет результата за 60 с")
-		return
-	}
-	if errors.Is(err, groups.ErrNotRunning) {
-		note(member, "не проверен: сервер не подключён")
-		return
-	}
-	c.groupsRT.NoteProbe(member, rtt, err)
-}
-
-// waitConnectedCtx is waitConnected that also ends with ctx.
+// Group probes keep their localized, engine-specific timeout.
 func waitConnectedCtx(ctx context.Context, ep *tunnels.Endpoint, timeout time.Duration) (hysteria.Status, error) {
-	deadline := time.Now().Add(timeout)
-	for {
-		st := ep.Status()
-		switch {
-		case st.State == hysteria.Connected:
-			return st, nil
-		case st.State == hysteria.Failed && st.Message != "":
-			return st, errors.New(st.Message)
-		case ctx.Err() != nil:
-			return st, ctx.Err()
-		case time.Now().After(deadline):
-			if st.Message != "" {
-				return st, errors.New(st.Message)
-			}
-			return st, groups.Errorf("%s: сервер не ответил за %d с", ep.Profile.EngineName(), int(timeout.Seconds()))
-		}
-		select {
-		case <-ctx.Done():
-		case <-time.After(100 * time.Millisecond):
-		}
-	}
+	return waitConnected(ctx, ep, timeout, "")
 }
 
 // ---- local proxies and geodata ----

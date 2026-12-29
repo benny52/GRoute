@@ -88,7 +88,9 @@ func TestConnectWithAuth(t *testing.T) {
 
 	dst := AddrFromAddrPort(echo.Addr().(*net.TCPAddr).AddrPort())
 	c := &Client{Server: s.Addr(), Username: "u", Password: "p"}
-	conn, err := c.Connect(context.Background(), dst)
+	ctx, cancel := context.WithCancel(t.Context())
+	conn, err := c.Connect(ctx, dst)
+	cancel() // the handshake is over, the stream must still work
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -177,7 +179,9 @@ func TestUDPAssociate(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	a, err := (&Client{Server: s.Addr()}).UDPAssociate(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
+	a, err := (&Client{Server: s.Addr()}).UDPAssociate(ctx)
+	cancel() // the control socket must outlive the handshake context
 	if err != nil {
 		t.Fatal(err)
 	}

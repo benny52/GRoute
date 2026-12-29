@@ -13,25 +13,41 @@
   let data = $state<GeoListing | null>(null);
   let error = $state('');
   let copied = $state('');
+  let loading = $state(false);
   const page = 500;
   let seq = 0;
 
   async function load(more = false) {
+    if (more && (loading || !data)) return;
     const my = ++seq;
+    loading = true;
     try {
       const l = await api.GeoList(kind, name, filter, more && data ? data.entries.length : 0, page);
       if (my !== seq) return;
       data = more && data ? { ...l, entries: [...data.entries, ...l.entries] } : l;
       error = '';
     } catch (e) {
-      error = errText(e);
+      if (my === seq) error = errText(e);
+    } finally {
+      if (my === seq) loading = false;
     }
   }
 
-  onMount(() => load());
   let timer: ReturnType<typeof setTimeout> | undefined;
+  onMount(() => {
+    void load();
+    return () => {
+      clearTimeout(timer);
+      ++seq;
+    };
+  });
   function onFilter() {
+    // Invalidate in-flight pages immediately, not when the debounce fires.
+    ++seq;
     clearTimeout(timer);
+    data = null;
+    error = copied = '';
+    loading = true;
     timer = setTimeout(() => load(), 200);
   }
 
@@ -66,7 +82,7 @@
       <div class="entries">
         {#each data.entries as e, i (i)}<div>{e}</div>{/each}
         {#if data.entries.length < data.matched}
-          <button class="more" onclick={() => load(true)}>Показать ещё ({data.matched - data.entries.length})</button>
+          <button class="more" disabled={loading} onclick={() => load(true)}>Показать ещё ({data.matched - data.entries.length})</button>
         {/if}
       </div>
     {/if}

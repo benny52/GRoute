@@ -11,7 +11,6 @@ import (
 	"github.com/lardan099/hyroute/internal/dnspolicy"
 	"github.com/lardan099/hyroute/internal/dnsproxy"
 	"github.com/lardan099/hyroute/internal/engine/nat"
-	"github.com/lardan099/hyroute/internal/hysteria"
 	"github.com/lardan099/hyroute/internal/socks5"
 	"github.com/lardan099/hyroute/internal/tunnels"
 )
@@ -114,15 +113,6 @@ func (s *Session) SetDNS(p *dnspolicy.Policy) error {
 		s.rel.AbortWhere(s.eng.DropDoH())
 	}
 	return nil
-}
-
-// retainDNS closes the resolver's tunnel clients of profiles that stopped.
-func (s *Session) retainDNS(profiles []hysteria.Profile) {
-	ids := make([]string, len(profiles))
-	for i, p := range profiles {
-		ids[i] = p.ID
-	}
-	s.res.Retain(ids)
 }
 
 // DNSHealth lists the resolver's clients that are down.

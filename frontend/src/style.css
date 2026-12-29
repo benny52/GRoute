@@ -149,7 +149,9 @@ input:hover, select:hover, textarea:hover { border-color: var(--border); }
 
 input:focus, select:focus, textarea:focus { outline: none; border-color: var(--accent); background: var(--surface); }
 
-select { cursor: pointer; }
+/* WebKit lets wide option text extend a grid's scrollable area. Keep
+   the native menu and ellipsize only its collapsed value. */
+select { cursor: pointer; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
 
 textarea { resize: vertical; font-family: var(--mono); font-size: 12px; }
 
@@ -283,7 +285,17 @@ table { border-collapse: collapse; width: 100%; }
   animation: pop 0.14s ease-out;
 }
 .dialog h2 { font-size: 17px; }
-.dialog .actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 18px; }
+.dialog .actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 18px; }
+
+@media (max-width: 800px) {
+  .seg { flex-wrap: wrap; max-width: 100%; }
+  .page, .dialog { overflow-wrap: anywhere; }
+  .page .row > .grow, .dialog .row > .grow { flex-basis: 160px; }
+}
+@media (max-width: 520px) {
+  .dialog, .card { padding: 14px; }
+  .dialog button, .page button:not(.icon) { white-space: normal; }
+}
 
 @keyframes fade { from { opacity: 0; } }
 @keyframes pop { from { opacity: 0; transform: translateY(6px) scale(0.99); } }

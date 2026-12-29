@@ -954,12 +954,17 @@ func (c *Controller) netApply(gen, rev uint64, d netmode.Decision, why string, a
 		if had || blocked {
 			c.disconnectLocked(true)
 		}
+		// Disconnect can finish while Release leaves the block in place.
+		// Check before another connection can change the result.
+		remaining, ksErr := c.killSwitchStatus()
 		c.lifeMu.Unlock()
 		off, offBy = true, d.Name
 		switch {
 		case had || blocked:
 			t := fmt.Sprintf("Отключено правилом сети «%s»", d.Name)
-			if blocked {
+			if remaining != "" || ksErr != "" {
+				errs = append(errs, "не удалось подтвердить снятие блокировки kill switch")
+			} else if blocked {
 				t += ", kill switch снял блокировку"
 			}
 			texts = append(texts, t)

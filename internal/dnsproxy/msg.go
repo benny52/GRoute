@@ -217,7 +217,19 @@ func Reply(q Query, up []byte, o ReplyOpts) (out []byte, truncated bool, err err
 	m.Header.RecursionAvailable = true
 	m.Questions[0].Name = q.Wire
 	age := uint32(max(o.Age, 0) / time.Second)
-	negative := negativeMsg(&m)
+	// Clamp the negative lifetime before ageing it. Otherwise a large
+	// SOA TTL hides the age when MINIMUM (or our cap) sets the expiry.
+	if negativeMsg(&m) {
+		for i := range m.Authorities {
+			r := &m.Authorities[i]
+			if soa, ok := r.Body.(*dnsmessage.SOAResource); ok {
+				if o.Tunnel {
+					soa.MinTTL = min(soa.MinTTL, MaxNegativeTTL)
+				}
+				r.Header.TTL = min(r.Header.TTL, soa.MinTTL)
+			}
+		}
+	}
 	for _, sec := range [][]dnsmessage.Resource{m.Answers, m.Authorities, m.Additionals} {
 		for i := range sec {
 			r := &sec[i]
@@ -227,14 +239,6 @@ func Reply(q Query, up []byte, o ReplyOpts) (out []byte, truncated bool, err err
 			r.Header.TTL = r.Header.TTL - min(r.Header.TTL, age)
 			if o.Tunnel {
 				r.Header.TTL = min(r.Header.TTL, MaxTunnelTTL)
-			}
-		}
-	}
-	if negative && o.Tunnel {
-		for i := range m.Authorities {
-			if soa, ok := m.Authorities[i].Body.(*dnsmessage.SOAResource); ok {
-				m.Authorities[i].Header.TTL = min(m.Authorities[i].Header.TTL, MaxNegativeTTL)
-				soa.MinTTL = min(soa.MinTTL, MaxNegativeTTL)
 			}
 		}
 	}

@@ -7,6 +7,23 @@ import (
 	"testing"
 )
 
+func TestParseURIGeckoDirectPacketSize(t *testing.T) {
+	p, warnings, err := ParseURI("hy2://demo@node.example:443?obfs=gecko&obfs-password=demo&packetSize=600-1100")
+	if err != nil || len(warnings) != 0 || p.Obfs.MinPacketSize != 600 || p.Obfs.MaxPacketSize != 1100 {
+		t.Fatal("explicit Gecko packetSize lost")
+	}
+}
+
+func TestParseURIGeckoAndHop(t *testing.T) {
+	fm := `{"udp":[{"type":"udphop","settings":{"mode":"intervalRemote","remotePorts":"8443,2000-2100","interval":"6-10"}},{"type":"salamander","settings":{"password":"demo","packetSize":"600-1100"}}]}`
+	p, warnings, err := ParseURI("hy2://demo@vpn.example:443?fm=" + url.QueryEscape(fm))
+	if err != nil || len(warnings) != 0 || p.Ports != "8443,2000-2100" ||
+		p.Hop != (Hop{MinInterval: "6s", MaxInterval: "10s"}) ||
+		p.Obfs != (Obfs{Type: "gecko", Password: "demo", MinPacketSize: 600, MaxPacketSize: 1100}) {
+		t.Fatalf("Gecko or port hopping parameters lost, warnings=%v err=%v", warnings, err)
+	}
+}
+
 func TestParseURIOfficial(t *testing.T) {
 	p, warn, err := ParseURI("hysteria2://letmein@example.com:443,20000-50000/?obfs=salamander&obfs-password=gawrgura&sni=real.example.com&insecure=1&pinSHA256=ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad#My%20Server")
 	if err != nil {

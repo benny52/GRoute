@@ -50,6 +50,7 @@ type GUI struct {
 	resumeUpdate string // consumed by the first window after update elevation
 	offerRouting atomic.Bool
 	notice       string // shown once at startup
+	noticeOnce   sync.Once
 	// After an update the new version is "healthy" when the window is up
 	// (window.ready) and, with --reconnect, the filters are in place again.
 	uiUp, connUp atomic.Bool
@@ -57,7 +58,7 @@ type GUI struct {
 	tray              trayState
 	quitting          atomic.Bool // a real exit: the close button no longer hides
 	restartingAsAdmin atomic.Bool // only one UAC prompt may be active
-	updating          atomic.Bool // ApplyAppUpdate started the updater: HyRoute is exiting
+	updating          atomic.Bool // shared by downloads and installation
 	quitOnce          sync.Once
 	quitCh            chan struct{} // closed by quit: main ends HyRoute
 
@@ -245,15 +246,11 @@ func updaterRunning() bool { return update.UpdaterRunning() }
 // filters are removed and every Hysteria stops first. The updater waits
 // for this process to end, swaps the files, starts the new version and
 // rolls back if it does not come up.
-func (g *GUI) ApplyAppUpdate() (result error) {
-	if !g.updating.CompareAndSwap(false, true) {
-		return errors.New("обновление уже устанавливается")
-	}
-	defer func() {
-		if result != nil {
-			g.updating.Store(false)
-		}
-	}()
+func (g *GUI) ApplyAppUpdate() error {
+	return g.runAppUpdate(true, g.applyAppUpdate)
+}
+
+func (g *GUI) applyAppUpdate() error {
 	limited := false
 	if isPortableBuild() {
 		exe, err := os.Executable()

@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "GRoute",
-  "version": "1.1.1",
+  "version": "1.1.2",
   "description": "Отправить сайт через VPN, напрямую или в блок прямо из браузера: правила GRoute.",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAsv1gnaI/F5o2mVJxF6u1yfN+W+u8i+dCQwF84lwVGKNQyuFa/BxPr5TC5XQv3p6iqmVyCPuUrbRUxTtGjffHOVLNSlF0dD0eUng8n+XgiqgDQ8/AbgyoiaYnHbnJneZ1U0VUr8q64Llp6917AlGzAFeJADokfoOtdtpofLgwI5gSwR4laW8hBT+uHz718caN21OC20ucIhl/+CLT45Go3eOnZBBr4HZ54l31mLxfAo+igsbQRvbOakwPPjLrojx+yNqciuePbhX6pJ3UJu3B6Dk0690uuFYRJlv/Rc0CvZt+xBSrQTetoRJw6ccXcOofTE8m8ypAtTngqOB4BRYlTwIDAQAB",
   "minimum_chrome_version": "110",

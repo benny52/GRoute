@@ -370,6 +370,35 @@ func TestVLESSSkipsCheckWhileTrafficFlows(t *testing.T) {
 	}
 }
 
+// Replies arrive through a connected tunnel while the retry itself
+// fails. Only the two later failures without traffic should restart it.
+func TestVLESSRepliesDuringRetry(t *testing.T) {
+	fastProbes(t)
+	var hits, recv atomic.Int64
+	web := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch hits.Add(1) {
+		case 1:
+			w.WriteHeader(http.StatusNoContent)
+			return
+		case 3:
+			recv.Add(1)
+		}
+		panic(http.ErrAbortHandler)
+	}))
+	defer web.Close()
+	s, ch, _ := newXraySupervisor(t, "ok", web.URL+"/")
+	s.Received = recv.Load
+	if err := s.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer s.Stop()
+	waitState(t, ch, Connected)
+	waitState(t, ch, Failed)
+	if got := hits.Load(); got != 5 {
+		t.Fatalf("lost tunnel after %d probes, want 5", got)
+	}
+}
+
 // The first probe URL answers: the others are not asked.
 func TestProbeFirstURLFirst(t *testing.T) {
 	var first, second atomic.Int64

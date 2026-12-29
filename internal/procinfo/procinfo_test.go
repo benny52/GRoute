@@ -232,3 +232,87 @@ func TestSiblingReusesPID(t *testing.T) {
 		}
 	}
 }
+
+func TestExecPathAndChildren(t *testing.T) {
+	f := newFake()
+	f.withCreated, f.fastCreated = true, true
+	f.set(10, "/a/tool", 1, 0)
+	sys := f.sys()
+	sys.ExecPath = func(pid uint32) string { return f.procs[pid].path }
+	c := NewCacheWith(sys)
+	initial := c.Get(10)
+	// Same PID, creation time and basename. A full-path rule must still
+	// distinguish the two programs.
+	f.set(10, "/b/tool", 1, 0)
+	if got := c.Get(10); got.Path != "/b/tool" || initial.Path != "/a/tool" {
+		t.Fatalf("old=%+v new=%+v", initial, got)
+	}
+	// A parent can exec again before its next child connects, without
+	// making a connection itself.
+	f.set(10, "/bin/launcher", 1, 0)
+	f.set(20, "/bin/worker", 2, 10)
+	if p := c.Get(20).Parent; p == nil || p.Path != "/bin/launcher" {
+		t.Fatalf("stale parent: %+v", p)
+	}
+}
+
+func TestRecoverProcessIdentity(t *testing.T) {
+	for _, mac := range []bool{false, true} {
+		t.Run(fmt.Sprintf("mac=%v", mac), func(t *testing.T) {
+			f := newFake()
+			f.withCreated, f.fastCreated = true, true
+			f.set(10, "/Applications/Google Chrome", 1, 0)
+			f.set(20, "/Helpers/Google Chrome Helper", 2, 10)
+			f.denied = map[uint32]bool{10: true}
+			sys := f.sys()
+			if mac {
+				sys.ExecPath = func(pid uint32) string { return f.procs[pid].path }
+			}
+			c := NewCacheWith(sys)
+			old := c.Get(20)
+			if old.Parent != nil {
+				t.Fatal("expected an unreadable parent")
+			}
+			delete(f.denied, 10)
+			c.Track()
+			c.Revalidate()
+			if p := c.Get(20).Parent; p == nil || p.Name != "google chrome" {
+				t.Fatalf("helper still missing browser after recovery: %+v", p)
+			}
+			if old.Parent != nil {
+				t.Fatal("changed the original flow")
+			}
+		})
+	}
+}
+
+func TestRecoverMissingImagePath(t *testing.T) {
+	f := newFake()
+	f.withCreated, f.fastCreated = true, true
+	f.set(10, "", 1, 0)
+	f.set(20, "worker.exe", 2, 10)
+	c := NewCacheWith(f.sys())
+	if c.Get(10).Name != "" || c.Get(20).Parent.Name != "" {
+		t.Fatal("expected temporary failure reading the image path")
+	}
+	f.set(10, "chrome.exe", 1, 0)
+	c.Track()
+	c.Revalidate()
+	if c.Get(10).Name != "chrome.exe" || c.Get(20).Parent.Name != "chrome.exe" {
+		t.Fatal("stale empty image path in process or parent")
+	}
+}
+
+func TestRecoverParentRejectsReusedPID(t *testing.T) {
+	f := newFake()
+	f.withCreated, f.fastCreated = true, true
+	f.set(20, "worker.exe", 2, 10)
+	c := NewCacheWith(f.sys())
+	old := c.Get(20)
+	f.set(10, "unrelated.exe", 3, 0)
+	c.Track()
+	c.Revalidate()
+	if got := c.Get(20); got.Parent != nil || got != old {
+		t.Fatal("newer process mistaken for a missing parent")
+	}
+}

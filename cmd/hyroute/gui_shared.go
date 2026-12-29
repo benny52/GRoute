@@ -4,6 +4,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -41,8 +42,8 @@ func routingOn(st app.Status) bool {
 
 // StartupNotice is a one-time message (update result).
 func (g *GUI) StartupNotice() string {
-	n := g.notice
-	g.notice = ""
+	var n string
+	g.noticeOnce.Do(func() { n = g.notice })
 	return n
 }
 
@@ -359,9 +360,28 @@ func (g *GUI) InstallAWG() error { return g.ctl.InstallAWG() }
 
 func (g *GUI) RollbackAWG() error { return g.ctl.RollbackAWG() }
 
-func (g *GUI) DownloadAppUpdate() error { return g.ctl.DownloadAppUpdate() }
+var errUpdateBusy = errors.New("обновление уже загружается или устанавливается")
 
-func (g *GUI) DownloadAppVersion(version string) error { return g.ctl.DownloadAppVersion(version) }
+// Do not let another window restage files while the helper uses them.
+// On successful handoff the lock belongs to the helper until we exit.
+func (g *GUI) runAppUpdate(install bool, run func() error) error {
+	if !g.updating.CompareAndSwap(false, true) {
+		return errUpdateBusy
+	}
+	err := run()
+	if !install || err != nil {
+		g.updating.Store(false)
+	}
+	return err
+}
+
+func (g *GUI) DownloadAppUpdate() error {
+	return g.runAppUpdate(false, g.ctl.DownloadAppUpdate)
+}
+
+func (g *GUI) DownloadAppVersion(version string) error {
+	return g.runAppUpdate(false, func() error { return g.ctl.DownloadAppVersion(version) })
+}
 
 func (g *GUI) SkipAppVersion(v string) error { return g.ctl.SkipAppVersion(v) }
 

@@ -315,7 +315,7 @@ func formatStatus(b *strings.Builder, st ctl.StatusView, now time.Time) {
 	if hasNet {
 		b.WriteString("Сеть: " + netLine(net) + "\n")
 		if net.Off && st.State == "disconnected" {
-			b.WriteString(netOffLine(net) + "\n")
+			b.WriteString(netOffLine(net, st.KillSwitch == "" && st.KillSwitchError == "") + "\n")
 		}
 	}
 	if st.Message != "" {
@@ -444,10 +444,13 @@ func netLine(n NetStateLite) string {
 }
 
 // netOffLine: routing is off because a network rule turned it off.
-func netOffLine(n NetStateLite) string {
+func netOffLine(n NetStateLite, released bool) string {
 	by := n.OffBy
 	if by == "" {
 		by = n.Rule
+	}
+	if !released {
+		return "Отключено правилом сети «" + by + "»."
 	}
 	if n.OffBy != "" && n.OffBy != n.Rule {
 		return "Отключено правилом сети «" + by + "». Правило этой сети («" + n.Rule + "») подключение не меняет — весь трафик идёт напрямую. hyroutectl connect подключит до следующей смены сети."

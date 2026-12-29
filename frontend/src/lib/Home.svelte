@@ -298,10 +298,11 @@
 
   function tunnelTone(t: TunnelStatus): string {
     if (t.state === 'connected') return 'ok';
-    if (t.state === 'connecting' && t.restarts === 0 && t.rejected === 0) return 'wait';
+    if (t.state === 'connecting' && t.restarts === 0) return 'wait';
     return 'bad';
   }
 
+  const ready = $derived(st?.tunnels?.filter((t) => t.state === 'connected') ?? []);
   const tunnelText: Record<string, string> = { connected: 'работает', connecting: 'подключается', failed: 'ошибка', stopped: 'остановлен' };
   function reasonText(r: TunnelReason): string {
     const role = { primary: 'Приоритетный сервер', fallback: 'Запасной сервер', main: 'Основной сервер', 'main-fallback': 'Основной сервер как запасной', proxy: 'Локальный прокси' }[r.role];
@@ -329,6 +330,7 @@
     const n = net;
     if (!n?.off || st?.state !== 'disconnected') return '';
     const by = hideNet(n.offBy || n.rule);
+    if (st.killSwitch || st.killSwitchError) return `Отключено правилом сети «${by}».`;
     if (n.offBy && n.offBy !== n.rule) {
       return `Отключено правилом сети «${by}». Правило этой сети («${hideNet(n.rule)}») подключение не меняет — весь трафик идёт напрямую. Кнопка включения подключит до следующей смены сети.`;
     }
@@ -380,7 +382,8 @@
     <section class="card unsafe">
       <Icon name="shield" size={22} />
       <div class="grow">
-        <b>Kill switch закрыл интернет</b>
+        <b>Kill Switch закрыл интернет</b>
+        {#if st.killSwitchError}<p class="bad-text small">{hide(st.killSwitchError)}</p>{/if}
         <p class="muted small">
           GRoute закрылся или перестал маршрутизировать трафик без команды «Отключить», поэтому соединения не выпускаются
           напрямую. Работают только локальная сеть, DNS-запросы {ui.mac ? "macOS" : "Windows к DNS-серверам сети"}, сам GRoute, Hysteria, Xray и AmneziaWG. Подключитесь
@@ -447,11 +450,10 @@
 
   {#if st?.proxiesDown?.length}
     <div class="note warn row">
-      <span class="grow">
-        {st.proxiesDown.length === 1 ? 'Не работает прокси сервера' : `Не работают прокси ${st.proxiesDown.length} серверов`}:
-        {hide(st.proxiesDown.slice(0, 5).join(', '))}{st.proxiesDown.length > 5 ? ` и ещё ${st.proxiesDown.length - 5}` : ''}. Серверы недоступны; правила
-        и остальные прокси работают.
-      </span>
+      <details class="grow">
+        <summary>Серверы с недоступными прокси · {st.proxiesDown.length}</summary>
+        <div class="small">{hide(st.proxiesDown.join(', '))}</div>
+      </details>
       {#if ui.expert}<button onclick={() => go('proxies')}>Прокси</button>{/if}
     </div>
   {/if}
@@ -519,7 +521,7 @@
 
       <section class="card">
         <h2>Основной сервер</h2>
-        <select class="main-select" value={main?.id ?? ''} onchange={(e) => settle(e, (el) => pickMain(el.value), () => mainTarget()?.id ?? '')}>
+        <select class="main-select" title={main && hide(main.name)} value={main?.id ?? ''} onchange={(e) => settle(e, (el) => pickMain(el.value), () => mainTarget()?.id ?? '')}>
           {#if !main}<option value="" disabled>Выберите основной сервер</option>{/if}
           {#if main?.unloaded}<option value={main.id} disabled>основная группа не загружена</option>{/if}
           <TargetOptions current={main?.unloaded ? '' : main?.id} />
@@ -567,17 +569,18 @@
 
     {#if st?.tunnels?.length}
       <section class="card">
-        <h2>Работающие серверы</h2>
+        <h2>Серверы · подключено {ready.length} из {st.tunnels.length}</h2>
         <div class="tunnels">
           {#each orderedTunnels as t (t.id)}
+            {@const name = ui.profiles.some((p) => p.id === t.id) ? profileName(t.id) : hide(t.name)}
             <div class="tunnel">
               <span class="dot {tunnelTone(t)}"></span>
               <div class="grow">
-                <div class="ellipsis"><b>{ui.profiles.some((p) => p.id === t.id) ? profileName(t.id) : hide(t.name)}</b> <span class="muted small">{tunnelText[t.state] ?? t.state}{mainProfile?.id === t.id ? ' · Основной сервер' : ''}</span></div>
+                <div class="row wrap"><b class="ellipsis" title={name}>{name}</b> <span class="muted small">{tunnelText[t.state] ?? t.state}{mainProfile?.id === t.id ? ' · Основной сервер' : ''}</span></div>
                 {#each st.tunnelReasons?.[t.id] ?? [] as reason}<div class="muted small">{reasonText(reason)}</div>{/each}
                 {#if t.message && t.state !== 'connected'}<div class="small bad-text">{hide(t.message)}</div>{/if}
               </div>
-              {#if t.rejected}<span class="badge" title="Соединений отклонено, пока сервер был недоступен">отклонено {t.rejected}</span>{/if}
+              {#if t.rejected}<span class="badge" title="Соединений отклонено, пока туннель не был готов">отклонено {t.rejected}</span>{/if}
               <div class="traffic small">
                 {@render speedLine(speeds?.servers.get(t.id))}
                 <span class="muted mono" title="Отправлено и получено этим сервером">↑ {fmtBytes(t.sent)} ↓ {fmtBytes(t.recv)}</span>
@@ -616,7 +619,9 @@
 {/if}
 
 <style>
-  .home { display: grid; gap: 16px; min-width: 0; }
+  summary { cursor: pointer; }
+  details[open] > summary { margin-bottom: 6px; }
+  .home { display: grid; grid-template-columns: minmax(0, 1fr); overflow-wrap: anywhere; gap: 16px; min-width: 0; }
 
   .hero { display: flex; align-items: center; gap: 26px; padding: 26px 28px; }
   .hero h1 { margin-bottom: 4px; }
@@ -663,14 +668,15 @@
   .start .row { margin-top: 8px; }
   code { font-family: var(--mono); font-size: 12px; background: var(--surface-2); padding: 1px 5px; border-radius: 4px; }
 
-  .tunnels { display: grid; gap: 4px; }
-  .tunnel { display: flex; align-items: center; gap: 12px; padding: 8px 10px; border-radius: var(--radius-sm); }
+  .tunnels { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; }
+  .tunnel > .grow { flex-basis: 185px; }
+  .tunnel { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 8px 10px; border-radius: var(--radius-sm); }
   .tunnel:hover { background: var(--surface-2); }
   .vpn-speed, .speed-pair { display: inline-flex; align-items: baseline; flex-wrap: wrap; gap: 4px 10px; }
   .vpn-speed { margin-top: 8px; font-size: 13px; }
   .speed-pair { color: var(--tunnel); color: light-dark(#075986, #80ccff); font-weight: 650; }
   .speed-pair span { white-space: nowrap; }
-  .traffic { display: grid; justify-items: end; gap: 3px; }
+  .traffic { margin-left: auto; display: grid; justify-items: end; gap: 3px; }
   .bad-text { color: var(--block); }
 
   @media (max-width: 900px) {

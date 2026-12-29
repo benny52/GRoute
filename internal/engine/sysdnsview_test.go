@@ -8,6 +8,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/lardan099/hyroute/internal/sysdns"
@@ -69,4 +70,75 @@ func TestSysDNSView(t *testing.T) {
 	if !v.Get().All[netip.MustParseAddr("10.0.0.2")] {
 		t.Fatal("failed refresh replaced the snapshot")
 	}
+}
+
+// A synchronous refresh (e.g. enabling DNS) can finish before a background
+// read of the previous network. Keep the newest successful snapshot.
+func TestSysDNSViewRefreshOrder(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		fail bool
+		want string
+	}{{"newer success", false, "new.example"}, {"newer failure", true, "old.example"}} {
+		t.Run(tc.name, func(t *testing.T) {
+			started, release, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
+			var calls atomic.Int32
+			v := NewSysDNSView(func() (sysdns.Info, error) {
+				if calls.Add(1) == 1 {
+					close(started)
+					<-release
+					return sysdns.Info{Suffixes: []string{"old.example"}}, nil
+				}
+				if tc.fail {
+					return sysdns.Info{}, errors.New("adapter unavailable")
+				}
+				return sysdns.Info{Suffixes: []string{"new.example"}}, nil
+			}, nil)
+			v.done = func() { close(done) }
+			v.Kick()
+			<-started
+			v.Refresh()
+			close(release)
+			<-done
+			if !v.Local("wiki."+tc.want) || v.finished.Load() != 2 {
+				t.Fatalf("want %s at completion 2, got %+v at %d", tc.want, v.Get(), v.finished.Load())
+			}
+		})
+	}
+}
+
+// Network changes must not be lost to the periodic refresh throttle, or
+// to an already running read of the previous network.
+func TestSysDNSViewNetworkChange(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var calls atomic.Int32
+		release := make(chan struct{})
+		v := NewSysDNSView(func() (sysdns.Info, error) {
+			n := calls.Add(1)
+			if n == 2 {
+				<-release
+			}
+			return sysdns.Info{All: map[netip.Addr]bool{netip.AddrFrom4([4]byte{10, 0, 0, byte(n)}): true}}, nil
+		}, nil)
+		v.Refresh()
+		v.networkChanged() // first change, immediately after the initial refresh
+		synctest.Wait()
+		if calls.Load() != 2 {
+			t.Errorf("change within kickGap ignored, reads: %d", calls.Load())
+		}
+		for range 5 {
+			v.networkChanged() // changes while the second read is blocked
+		}
+		synctest.Wait()
+		if calls.Load() > 2 {
+			t.Error("unbounded concurrent reads")
+		}
+		close(release)
+		synctest.Wait()
+		v.Kick() // a regular miss should still be throttled
+		synctest.Wait()
+		if calls.Load() != 3 || !v.Get().All[netip.MustParseAddr("10.0.0.3")] {
+			t.Errorf("want one follow-up read, got %d, %+v", calls.Load(), v.Get())
+		}
+	})
 }

@@ -12,7 +12,7 @@ import (
 // NewCache returns a cache backed by the kern.proc and kern.procargs2
 // sysctls (root reads every process).
 func NewCache() *Cache {
-	return NewCacheWith(System{Query: query, Snapshot: snapshot, Created: createdTime})
+	return NewCacheWith(System{Query: query, Snapshot: snapshot, Created: createdTime, ExecPath: execPath})
 }
 
 func startTime(k *unix.KinfoProc) int64 {

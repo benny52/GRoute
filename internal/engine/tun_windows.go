@@ -167,14 +167,17 @@ func (e *Engine) injectTun(raw []byte, addr *divert.Address) {
 		e.deliverTun(raw)
 		return
 	}
-	if !e.running.Load() || e.failed.Load() {
-		return
-	}
 	// The Core reflects all supported TCP into the local relay. Outbound
 	// direct UDP is the only traffic we can send using a physical socket.
 	p, err := packet.Parse(raw)
-	if err == nil && p.Proto == packet.ProtoUDP && !e.Opt.TCPOnly {
-		e.tun.fwd.send(&p)
+	if err == nil && p.Proto == packet.ProtoUDP {
+		e.sendTunUDP(&p, 0)
+	}
+}
+
+func (e *Engine) sendTunUDP(p *packet.Packet, pid uint32) {
+	if e.running.Load() && !e.failed.Load() && !e.Opt.TCPOnly {
+		e.tun.fwd.sendOwned(p, pid)
 	}
 }
 

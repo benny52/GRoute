@@ -28,6 +28,13 @@ import (
 // Dialer opens a connection to dst through the tunnel.
 type Dialer func(ctx context.Context, dst socks5.Addr) (net.Conn, error)
 
+// Time to open a connection through a running tunnel. A dialer that
+// needs to start its tunnel first applies these after the startup wait.
+const (
+	DialTimeout      = 20 * time.Second
+	AssociateTimeout = 10 * time.Second
+)
+
 // Timeouts (variables for tests). Only waits are timed: a tunnel, a body
 // or a response takes as long as it takes.
 var (
@@ -63,6 +70,9 @@ type Server struct {
 	// set (SOCKS5 user/password, HTTP Proxy-Authorization: Basic).
 	Username, Password string
 	Dial               Dialer
+	// DialerTimeouts means Dial and AssociateUDP bound their own startup
+	// and dial phases separately. Close still cancels both phases.
+	DialerTimeouts bool
 	// OnError reports failed dials (logging); may be nil.
 	OnError func(dst string, err error)
 	// OnAcceptError reports a failed Accept (logging), at most once per
@@ -369,9 +379,16 @@ func (s *Server) okCreds(user, pass string) bool {
 	return false
 }
 
+func (s *Server) dialContext(timeout time.Duration) (context.Context, context.CancelFunc) {
+	if s.DialerTimeouts {
+		return context.WithCancel(s.ctx)
+	}
+	return context.WithTimeout(s.ctx, timeout)
+}
+
 // dial opens a tracked connection; the caller drops it.
 func (s *Server) dial(dst socks5.Addr) (net.Conn, error) {
-	ctx, cancel := context.WithTimeout(s.ctx, 20*time.Second)
+	ctx, cancel := s.dialContext(DialTimeout)
 	defer cancel()
 	up, err := s.Dial(ctx, dst)
 	if err != nil {

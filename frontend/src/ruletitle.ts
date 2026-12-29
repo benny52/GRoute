@@ -3,14 +3,14 @@
 // extension names a site's rule «Из браузера: example.com»): both come out
 // masked in Privacy mode.
 import { cleanRule, portsText, type Rule } from './api';
-import { hide, ui, mainTarget } from './state.svelte';
+import { hide, hideUserPath, ui, mainTarget } from './state.svelte';
 import { itemLabel, shortLabel } from './geo.svelte';
 
-// appLabel is a program's file name; a glob pattern is shown as is. On
-// macOS a Windows name is shown without .exe: it matches the program
-// without it there (rules.exeOptional).
+// appLabel shows the file name, or a glob with its directory (masked
+// in Privacy mode). On macOS a Windows name is shown without .exe:
+// it matches the program without it there (rules.exeOptional).
 export function appLabel(p: string): string {
-  if (/[*?]/.test(p)) return p;
+  if (/[*?]/.test(p)) return hideUserPath(p);
   const name = p.split(/[\\/]/).pop() || p;
   return ui.mac ? name.replace(/\.exe$/i, '') : name;
 }

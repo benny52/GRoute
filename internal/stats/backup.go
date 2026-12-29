@@ -130,9 +130,9 @@ func (c *Collector) Summary(now time.Time) (detail string, empty bool) {
 }
 
 // Export flushes, then returns the section: month files first, then day
-// files newest first while they fit in MaxExport (the oldest days are
-// then left out, and the detail says so). Corrupt, newer and future files
-// are left out. cut: some days were left out for size.
+// files newest first while they fit in MaxExport. The detail names the
+// number of files left out for size (including newer files if a month
+// file fills the limit). Corrupt, newer and future files are left out.
 func (c *Collector) Export(now time.Time) (_ json.RawMessage, detail string, cut bool, _ error) {
 	if c.files == nil {
 		return nil, "", false, errors.New("статистика не сохраняется на диск")
@@ -160,10 +160,8 @@ func (c *Collector) Export(now time.Time) (_ json.RawMessage, detail string, cut
 	env := envelope{V: 1, Mode: string(c.Mode()), Files: map[string]json.RawMessage{}}
 	kept := map[string]*File{}
 	size := 64 + len(env.Mode)
-	cutAt := ""
 	for _, n := range append(monthNames, dayNames...) {
 		if len(kept) >= maxExportFiles {
-			cutAt = n
 			break
 		}
 		b, err := files[n].marshal()
@@ -171,7 +169,6 @@ func (c *Collector) Export(now time.Time) (_ json.RawMessage, detail string, cut
 			return nil, "", false, errors.New(notSaved + err.Error())
 		}
 		if size+len(n)+len(b)+8 > exportLimit {
-			cutAt = n
 			break
 		}
 		size += len(n) + len(b) + 8
@@ -184,11 +181,11 @@ func (c *Collector) Export(now time.Time) (_ json.RawMessage, detail string, cut
 		return nil, "", false, errors.New(notSaved + err.Error())
 	}
 	detail = describe(kept, c.Mode())
-	if cutAt != "" {
-		_, date, _ := parseName(cutAt)
-		detail += " · без дней до " + ruDate(date) + ": слишком много данных"
+	omitted := len(files) - len(kept)
+	if omitted > 0 {
+		detail += " · не включено " + strconv.Itoa(omitted) + " " + plural(omitted, "файл", "файла", "файлов") + " статистики: слишком много данных"
 	}
-	return json.RawMessage(bytes.TrimRight(buf.Bytes(), "\n")), detail, cutAt != "", nil
+	return json.RawMessage(bytes.TrimRight(buf.Bytes(), "\n")), detail, omitted > 0, nil
 }
 
 // checked is a validated payload: its files (future ones dropped), mode.

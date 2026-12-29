@@ -53,7 +53,7 @@ type Resolver struct {
 	mu      sync.Mutex // guards the specs, clients, health and gen; never held across I/O; before cache.mu
 	tunnel  *dnspolicy.Spec
 	direct  *dnspolicy.Spec
-	clients map[string]Client // directKey | tunnelKeyOf+profile
+	clients map[string]*resolverClient // directKey | tunnelKeyOf+profile
 	health  map[string]*health
 	// gen counts the Configure calls that changed a server. A query records
 	// it before its I/O; when it has changed by the time the answer comes,
@@ -63,6 +63,12 @@ type Resolver struct {
 	// under way would leave one nobody closes).
 	closed bool
 	cache  cache
+}
+
+// A client owns its pending queries. A profile restarted with the same ID
+// gets a fresh client even if its DNS server configuration did not change.
+type resolverClient struct {
+	Client
 	flight flight
 }
 
@@ -115,18 +121,15 @@ func (r *Resolver) Configure(tunnel dnspolicy.Spec, direct *dnspolicy.Spec) {
 	if changed {
 		clear(r.health)
 		r.gen++
-	}
-	r.mu.Unlock()
-	if changed {
 		r.cache.clear()
 	}
+	r.mu.Unlock()
 	for _, c := range old {
 		c.Close()
 	}
 }
 
-// Retain closes the tunnel clients (and forgets the health) of profiles
-// not in the list: they no longer run.
+// Retain discards the clients, health and cached answers of stopped tunnels.
 func (r *Resolver) Retain(profiles []string) {
 	r.mu.Lock()
 	var old []Client
@@ -134,12 +137,11 @@ func (r *Resolver) Retain(profiles []string) {
 		if p, ok := cutTunnel(k); ok && !slices.Contains(profiles, p) {
 			old = append(old, c)
 			delete(r.clients, k)
-		}
-	}
-	for k := range r.health {
-		if p, ok := cutTunnel(k); ok && !slices.Contains(profiles, p) {
 			delete(r.health, k)
 		}
+	}
+	if len(old) > 0 {
+		r.cache.retainTunnels(profiles)
 	}
 	r.mu.Unlock()
 	for _, c := range old {
@@ -152,7 +154,9 @@ func (r *Resolver) Close() {
 	r.mu.Lock()
 	old := r.clients
 	r.clients = nil
+	r.health = nil
 	r.closed = true
+	r.cache.clear()
 	r.mu.Unlock()
 	for _, c := range old {
 		c.Close()
@@ -200,13 +204,27 @@ func (r *Resolver) Exchange(ctx context.Context, via dnspolicy.Via, profile stri
 		return nil, 0, errNoUpstream
 	}
 	gen := r.gen
-	trial, err := r.gateLocked(ck, r.now())
 	cl := r.clientLocked(ck, *spec, via, profile)
 	r.mu.Unlock()
-	if err != nil {
-		return nil, 0, err
-	}
-	msg, err := r.flight.do(flightKey{key, gen}, func() ([]byte, error) {
+
+	return cl.flight.do(ctx, flightKey{key, gen}, func() ([]byte, time.Duration, error) {
+		// A preceding call may have filled the cache or its requester
+		// may have left. Only the new leader may claim a trial.
+		r.mu.Lock()
+		if r.gen != gen || r.clients[ck] != cl {
+			r.mu.Unlock()
+			return nil, 0, errClosed
+		}
+		now := r.now()
+		if msg, age, ok := r.cache.get(key, now); ok {
+			r.mu.Unlock()
+			return msg, age, nil
+		}
+		trial, err := r.gateLocked(ck, now)
+		r.mu.Unlock()
+		if err != nil {
+			return nil, 0, err
+		}
 		msg, err := cl.Exchange(ctx, UpstreamQuery(q))
 		if err == nil {
 			if _, _, rerr := Reply(q, msg, ReplyOpts{Max: maxMessage}); rerr != nil {
@@ -215,24 +233,21 @@ func (r *Resolver) Exchange(ctx context.Context, via dnspolicy.Via, profile stri
 				err = errServerRcode
 			}
 		}
-		r.report(ctx, gen, ck, via, profile, err, trial)
-		if err == nil {
-			r.mu.Lock()
-			if r.gen == gen { // else Configure has cleared the cache since
-				r.cache.put(key, msg, r.now())
-			}
-			r.mu.Unlock()
+		r.report(ctx, gen, cl, ck, via, profile, err, trial)
+		if err != nil {
+			return nil, 0, err
 		}
-		return msg, err
+		r.mu.Lock()
+		if r.gen == gen && r.clients[ck] == cl {
+			r.cache.put(key, msg, r.now())
+		}
+		r.mu.Unlock()
+		return msg, 0, nil
 	})
-	if err != nil {
-		return nil, 0, err
-	}
-	return msg, 0, nil
 }
 
 // clientLocked returns the client of key, created on first use.
-func (r *Resolver) clientLocked(key string, s dnspolicy.Spec, via dnspolicy.Via, profile string) Client {
+func (r *Resolver) clientLocked(key string, s dnspolicy.Spec, via dnspolicy.Via, profile string) *resolverClient {
 	if c := r.clients[key]; c != nil {
 		return c
 	}
@@ -263,8 +278,9 @@ func (r *Resolver) clientLocked(key string, s dnspolicy.Spec, via dnspolicy.Via,
 		c = NewClient(s, dial, r.Roots)
 	}
 	if r.clients == nil {
-		r.clients = map[string]Client{}
+		r.clients = map[string]*resolverClient{}
 	}
-	r.clients[key] = c
-	return c
+	cl := &resolverClient{Client: c}
+	r.clients[key] = cl
+	return cl
 }

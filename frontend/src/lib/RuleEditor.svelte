@@ -2,7 +2,8 @@
   // One rule: what (programs and/or sites) -> where (VPN server, direct,
   // block). Saved as soon as the user presses "Сохранить".
   import { api, errText, cleanFallback, isGroupId, strategyLabel, parsePorts, canonPorts, portsText, portRange, portItems, type Rule, type Action, type RunningApp } from '../api';
-  import { ui, hide, mainTarget, mainText, profileName } from '../state.svelte';
+  import { ui, hide, hideUserPath, mainTarget, mainText, profileName } from '../state.svelte';
+  import { appLabel } from '../ruletitle';
   import { trackUnsaved } from '../state.svelte'; // backup
   import Icon from './Icon.svelte';
   import TargetOptions from './TargetOptions.svelte';
@@ -198,10 +199,6 @@
     return { host: d, mode: 'только этот адрес', tip: `Только ${d}, без поддоменов` };
   }
 
-  function appLabel(p: string): string {
-    return /[*?]/.test(p) ? p : (p.split('\\').pop() ?? p);
-  }
-
   const main = $derived(mainTarget());
   // The chips retain literal assignments. The route explanation describes
   // only the servers a new connection could try with today's main.
@@ -394,7 +391,7 @@
       <div class="lbl"><Icon name="app" size={16} /> Программы</div>
       <div class="chips">
         {#each r.apps! as a, i (i + ':' + a.pattern)}
-          <span class="chip" title={a.pattern}>
+          <span class="chip" title={hideUserPath(a.pattern)}>
             <span class="ellipsis">{appLabel(a.pattern)}</span>
             <button
               class="mode"
@@ -451,7 +448,7 @@
                 class:sel={i === appSel}
                 role="option"
                 aria-selected={i === appSel}
-                title={a.path}
+                title={hideUserPath(a.path)}
                 onmousedown={(e) => e.preventDefault()}
                 onmouseenter={() => (appSel = i)}
                 onclick={() => pickSuggestion(a)}
@@ -584,12 +581,12 @@
 </div>
 
 <style>
-  .editor { width: min(720px, 94vw); display: grid; gap: 12px; }
+  .editor { width: min(720px, 94vw); display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
   .head h2 { margin: 0; }
   .name { font-size: 15px; font-weight: 600; padding: 10px 12px; }
   .step { display: flex; align-items: center; gap: 10px; font-weight: 650; margin-top: 6px; }
   .n { width: 22px; height: 22px; border-radius: 50%; background: var(--accent-soft); color: var(--accent); display: grid; place-items: center; font-size: 12px; }
-  .field { display: grid; gap: 6px; }
+  .field { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; }
   .lbl { display: flex; align-items: center; gap: 6px; color: var(--muted); font-weight: 500; }
   .chips { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding: 6px; border-radius: var(--radius-sm); background: var(--surface-2); min-height: 42px; }
   .chip { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; padding: 3px 4px 3px 10px; border-radius: 999px; background: var(--surface); border: 1px solid var(--border); font-size: 13px; }
@@ -614,6 +611,9 @@
   .hint { font-size: 12px; color: var(--muted); }
   code { font-family: var(--mono); font-size: 11.5px; }
   .where { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+  @media (max-width: 520px) {
+    .where { grid-template-columns: minmax(0, 1fr); }
+  }
   .opt { flex-direction: column; align-items: flex-start; gap: 2px; padding: 12px 14px; border: 1.5px solid var(--border); background: var(--surface); text-align: left; white-space: normal; }
   .opt .t { font-weight: 650; color: var(--text); }
   .opt .d { font-size: 12px; color: var(--muted); }
@@ -629,7 +629,7 @@
   .adv .hint { margin-top: 6px; }
   .lbl-w { min-width: 70px; }
   .faint { color: var(--faint); font-weight: 400; }
-  .summary { display: flex; gap: 8px; align-items: flex-start; padding: 10px 12px; border-radius: var(--radius-sm); background: var(--accent-soft); font-size: 13px; }
+  .summary { overflow-wrap: anywhere; display: flex; gap: 8px; align-items: flex-start; padding: 10px 12px; border-radius: var(--radius-sm); background: var(--accent-soft); font-size: 13px; }
   .summary :global(svg) { flex: none; margin-top: 1px; color: var(--accent); }
   .actions { margin-top: 4px; }
 </style>

@@ -42,11 +42,18 @@
     { v: '24h', l: 'Раз в сутки' },
   ];
 
+  let loadError = $state('');
+  let loadSeq = 0;
   async function load() {
+    const seq = ++loadSeq;
     try {
-      list = await api.Subscriptions();
+      const next = await api.Subscriptions();
+      if (seq !== loadSeq) return;
+      list = next;
+      loadError = '';
     } catch (e) {
-      error = errText(e);
+      if (seq !== loadSeq) return;
+      loadError = errText(e);
     }
     loaded = true;
   }
@@ -63,6 +70,7 @@
       soon = setTimeout(() => busy === '' && load(), 300);
     });
     return () => {
+      ++loadSeq;
       stop();
       clearTimeout(soon);
       off();
@@ -397,7 +405,8 @@
     {#if ui.status && !ui.status.subsOK}
       <div class="note error">Список подписок не загружен (subscriptions.json), поэтому остаток трафика и срок подписок не показываются. Подробности — в сообщении вверху окна.</div>
     {/if}
-    {#if !loaded}<p class="muted">Загрузка…</p>{:else if list.length === 0 && ui.status?.subsOK !== false}<p class="muted">Подписок нет.</p>{/if}
+    {#if loadError}<div class="note error">Не удалось обновить список подписок: {hide(loadError)}</div>{/if}
+    {#if !loaded}<p class="muted">Загрузка…</p>{:else if !loadError && list.length === 0 && ui.status?.subsOK !== false}<p class="muted">Подписок нет.</p>{/if}
     {#each list as s (s.id)}
       {@const alert = alertOf(s.id)}
       <div class="sub-item" class:off={!s.enabled} class:low={s.info?.level === 'low'} class:out={s.info?.level === 'out'}>
@@ -531,7 +540,7 @@
   .support { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin: 6px 0 0 30px; min-width: 0; }
   .sel { user-select: text; overflow-wrap: anywhere; min-width: 0; }
   .small-btn { padding: 3px 8px; font-size: 12px; }
-  .sub-text { min-width: 0; }
+  .sub-text { min-width: 0; flex-basis: 200px; }
   .actions { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0 0 30px; }
   .name { font-weight: 600; }
   .meta { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 6px 0 0 30px; }

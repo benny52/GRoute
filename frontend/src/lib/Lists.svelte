@@ -294,10 +294,11 @@
   .acl p { margin: 0; }
   textarea { width: 100%; font-family: var(--mono); font-size: 12.5px; }
   .opts { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+  .opts label.grow { flex-basis: 210px; }
   .opts label { display: flex; gap: 6px; align-items: center; color: var(--muted); }
   .opts label input { flex: 1; }
   .short { width: 90px; }
   .warn-t { color: var(--warn); }
-  .other { display: flex; gap: 10px; align-items: center; margin: 0; }
+  .other { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin: 0; }
   .other button { flex: none; }
 </style>

@@ -1,6 +1,11 @@
 package dnsproxy
 
-import "sync"
+import (
+	"context"
+	"errors"
+	"sync"
+	"time"
+)
 
 // flight lets concurrent resolutions of one key share one upstream round
 // trip (Windows retransmits a query after a second, and asks every
@@ -18,31 +23,56 @@ type flightKey struct {
 }
 
 type call struct {
-	done chan struct{}
-	msg  []byte
-	err  error
+	done        chan struct{}
+	msg         []byte
+	age         time.Duration
+	err         error
+	interrupted bool
 }
 
-// do runs fn once for concurrent callers of k; each gets its own copy.
-func (f *flight) do(k flightKey, fn func() ([]byte, error)) ([]byte, error) {
-	f.mu.Lock()
-	if f.calls == nil {
-		f.calls = map[flightKey]*call{}
-	}
-	if c := f.calls[k]; c != nil {
+// do shares one call for k; each caller gets its own copy. When the
+// requester leaves, live waiters can elect a replacement. fn rechecks
+// the running client, cache and health before starting another exchange.
+func (f *flight) do(ctx context.Context, k flightKey, fn func() ([]byte, time.Duration, error)) ([]byte, time.Duration, error) {
+	var c *call
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, 0, err
+		}
+		f.mu.Lock()
+		c = f.calls[k]
+		if c == nil {
+			if f.calls == nil {
+				f.calls = map[flightKey]*call{}
+			}
+			c = &call{done: make(chan struct{}), err: errAnswer} // if fn panics
+			f.calls[k] = c
+			f.mu.Unlock()
+			break
+		}
 		f.mu.Unlock()
-		<-c.done
-		return append([]byte(nil), c.msg...), c.err
+		select {
+		case <-c.done:
+			if err := ctx.Err(); err != nil {
+				return nil, 0, err
+			}
+			if c.interrupted {
+				continue
+			}
+			return append([]byte(nil), c.msg...), c.age, c.err
+		case <-ctx.Done():
+			return nil, 0, ctx.Err()
+		}
 	}
-	c := &call{done: make(chan struct{}), err: errAnswer} // the waiters' answer if fn panics
-	f.calls[k] = c
-	f.mu.Unlock()
 	defer func() {
 		f.mu.Lock()
 		delete(f.calls, k)
 		f.mu.Unlock()
 		close(c.done)
 	}()
-	c.msg, c.err = fn()
-	return append([]byte(nil), c.msg...), c.err
+	c.msg, c.age, c.err = fn()
+	if cause := ctx.Err(); cause != nil {
+		c.interrupted = errors.Is(c.err, cause)
+	}
+	return append([]byte(nil), c.msg...), c.age, c.err
 }

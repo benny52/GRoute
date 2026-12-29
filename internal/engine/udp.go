@@ -6,10 +6,12 @@ import (
 	"sync"
 	"time"
 
+	"github.com/lardan099/hyroute/internal/attrib"
 	"github.com/lardan099/hyroute/internal/divert"
 	"github.com/lardan099/hyroute/internal/engine/nat"
 	"github.com/lardan099/hyroute/internal/flows"
 	"github.com/lardan099/hyroute/internal/packet"
+	"github.com/lardan099/hyroute/internal/rules"
 	"github.com/lardan099/hyroute/internal/socks5"
 )
 
@@ -19,17 +21,27 @@ import (
 // destination of that socket shares it. Replies are rebuilt as packets
 // from the remote to L:lp and injected inbound.
 type udpSession struct {
-	c     *Core
-	local netip.AddrPort
-	tun   Tunnel
+	c       *Core
+	local   netip.AddrPort
+	profile string
+	tun     Tunnel
+	owner   uint32             // never share a SOCKS5 association after the local port changes hands
+	cancel  context.CancelFunc // interrupts a pending SOCKS5 association
 
 	mu       sync.Mutex
 	addr     divert.Address // latest outbound address: interface for injection
-	assoc    *socks5.UDPAssoc
+	assoc    udpAssociation
 	state    sessState
 	queue    []queuedDatagram
 	last     time.Time // latest datagram either way (idle expiry)
 	failedAt time.Time
+}
+
+// UDP data plane after SOCKS5 authentication and association.
+type udpAssociation interface {
+	WriteTo([]byte, socks5.Addr) error
+	ReadFrom([]byte) (int, socks5.Addr, error)
+	Close() error
 }
 
 type sessState uint8
@@ -74,14 +86,21 @@ func (c *Core) udpSend(uf *udpFlow, payload []byte, addr *divert.Address, key na
 	now := time.Now()
 	sk := sessKey{key.Src, uf.profile}
 	c.mu.Lock()
+	// A packet loop or DNS callback may still be finishing a decision.
+	if c.sessions == nil {
+		c.mu.Unlock()
+		c.UDPDropped.Add(1)
+		return
+	}
 	s := c.sessions[sk]
-	if s == nil || s.replaceable(now) || s.tun != tun {
+	if s == nil || s.replaceable(now) || s.tun != tun || s.owner != uf.rec.PID {
 		if s != nil {
 			go s.close()
 		}
-		s = &udpSession{c: c, local: key.Src, tun: tun, last: now}
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		s = &udpSession{c: c, local: key.Src, profile: uf.profile, tun: tun, owner: uf.rec.PID, last: now, cancel: cancel}
 		c.sessions[sk] = s
-		go s.connect()
+		go s.connect(ctx)
 	}
 	c.mu.Unlock()
 	s.send(payload, key.Dst, addr, uf.rec, now)
@@ -122,7 +141,7 @@ func (s *udpSession) send(payload []byte, dst netip.AddrPort, addr *divert.Addre
 	}
 }
 
-func (s *udpSession) write(a *socks5.UDPAssoc, payload []byte, dst netip.AddrPort, rec *flows.Record) {
+func (s *udpSession) write(a udpAssociation, payload []byte, dst netip.AddrPort, rec *flows.Record) {
 	if err := a.WriteTo(payload, socks5.AddrFromAddrPort(dst)); err != nil {
 		s.c.UDPDropped.Add(1)
 		return
@@ -134,19 +153,15 @@ func (s *udpSession) write(a *socks5.UDPAssoc, payload []byte, dst netip.AddrPor
 	}
 }
 
-func (s *udpSession) connect() {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+func (s *udpSession) connect(ctx context.Context) {
 	a, err := s.tun.UDPAssociate(ctx)
-	cancel()
-	s.mu.Lock()
-	if s.state == sessClosed {
-		s.mu.Unlock()
-		if a != nil {
-			a.Close()
-		}
-		return
-	}
+	s.cancel()
 	if err != nil {
+		s.mu.Lock()
+		if s.state == sessClosed {
+			s.mu.Unlock()
+			return
+		}
 		s.state, s.failedAt = sessFailed, time.Now()
 		dropped := len(s.queue)
 		s.queue = nil
@@ -155,23 +170,45 @@ func (s *udpSession) connect() {
 		s.c.Log.Warn("UDP associate failed", "local", s.local, "err", err)
 		return
 	}
-	s.assoc, s.state = a, sessReady
-	q := s.queue
-	s.queue = nil
-	s.mu.Unlock()
-	for _, d := range q {
-		s.write(a, d.payload, d.dst, d.rec)
-	}
-	go s.read(a)
+	s.activate(a)
 }
 
-func (s *udpSession) read(a *socks5.UDPAssoc) {
+func (s *udpSession) activate(a udpAssociation) {
+	s.mu.Lock()
+	if s.state == sessClosed {
+		s.mu.Unlock()
+		a.Close()
+		return
+	}
+	s.assoc = a
+	go s.read(a)
+	// Keep senders on the bounded startup queue until the last queued
+	// write completes. A new packet must not overtake an earlier one.
+	// Read replies meanwhile, even when senders keep refilling the queue.
+	for len(s.queue) > 0 && s.state == sessConnecting {
+		d := s.queue[0]
+		s.queue[0] = queuedDatagram{}
+		s.queue = s.queue[1:]
+		s.mu.Unlock()
+		s.write(a, d.payload, d.dst, d.rec)
+		s.mu.Lock()
+	}
+	if s.state == sessConnecting {
+		s.state = sessReady
+	} else if len(s.queue) > 0 {
+		s.c.UDPDropped.Add(int64(len(s.queue)))
+	}
+	s.queue = nil
+	s.mu.Unlock()
+}
+
+func (s *udpSession) read(a udpAssociation) {
 	buf := make([]byte, 65535)
 	for {
 		n, from, err := a.ReadFrom(buf)
 		if err != nil {
 			s.mu.Lock()
-			if s.state == sessReady {
+			if s.state == sessReady || s.state == sessConnecting {
 				// The association ended (Hysteria restarted): the next
 				// datagram opens a new one.
 				s.state, s.failedAt = sessFailed, time.Time{}
@@ -184,6 +221,14 @@ func (s *udpSession) read(a *socks5.UDPAssoc) {
 		}
 		src := netip.AddrPortFrom(from.IP.Unmap(), from.Port)
 		if src.Addr().Is4() != s.local.Addr().Unmap().Is4() {
+			continue
+		}
+		if cnt, ok := s.tun.(counting); ok {
+			// Count traffic on the association that actually received it.
+			cnt.NoteTraffic(0, int64(n))
+		}
+		if !s.acceptReply(src, n) {
+			s.c.UDPDropped.Add(1)
 			continue
 		}
 		payload := buf[:n]
@@ -208,20 +253,35 @@ func (s *udpSession) read(a *socks5.UDPAssoc) {
 		addr.SetOutbound(false)
 		addr.SetChecksumsValid()
 		s.c.Inject(pkt, &addr)
-
-		s.c.mu.Lock()
-		uf := s.c.udp[nat.FlowKey{Src: s.local, Dst: src}]
-		if uf != nil {
-			uf.last = time.Now()
-		}
-		s.c.mu.Unlock()
-		if uf != nil {
-			uf.rec.Recv.Add(int64(n))
-		}
-		if cnt, ok := s.tun.(counting); ok {
-			cnt.NoteTraffic(0, int64(n))
-		}
 	}
+}
+
+// Verify the owner and association before injecting or learning a DNS answer.
+// In TUN mode the local port can change hands without any socket event.
+func (s *udpSession) acceptReply(src netip.AddrPort, n int) bool {
+	c := s.c
+	if c.Opt.WindowsTUN && c.OwnerFallback != nil {
+		if pid, known := c.OwnerFallback(packet.ProtoUDP, s.local, src); !known || pid != s.owner {
+			return false
+		}
+	} else if pid, known := c.Conns.Lookup(attrib.Key5{Proto: packet.ProtoUDP, Local: s.local, Remote: src}); known && pid != s.owner {
+		return false
+	}
+	// The profile can be removed or restarted under the same ID before
+	// another outbound packet replaces this association. The lookup takes
+	// the tunnel manager's lock, so keep it outside the core lock.
+	if c.tunnel(s.profile) != s.tun {
+		return false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	uf := c.udp[nat.FlowKey{Src: s.local, Dst: src}]
+	if uf == nil || uf.route != rules.Tunnel || uf.rec.PID != s.owner || uf.profile != s.profile || c.sessions[sessKey{s.local, s.profile}] != s {
+		return false
+	}
+	uf.last = time.Now()
+	uf.rec.Recv.Add(int64(n))
+	return true
 }
 
 func (s *udpSession) close() {
@@ -229,7 +289,9 @@ func (s *udpSession) close() {
 	s.state = sessClosed
 	a := s.assoc
 	s.assoc = nil
+	s.queue = nil
 	s.mu.Unlock()
+	s.cancel()
 	if a != nil {
 		a.Close()
 	}

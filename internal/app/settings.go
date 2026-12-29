@@ -237,6 +237,34 @@ func (c *Controller) SaveSettingsIn(g EditGuard, st settings.Settings) (SaveResu
 	})
 }
 
+// Reject new impossible site names just as the text editor does. Older
+// versions saved them; keep loading those profiles and allow unrelated
+// edits or removing a bad item without first repairing every other one.
+func checkEditedSites(prev, next rules.Config) error {
+	var old map[string]int
+	for i, rule := range next.Rules {
+		for _, site := range rule.AllDomains() {
+			problem := rules.SiteProblem(site)
+			if problem == "" {
+				continue
+			}
+			if old == nil {
+				old = make(map[string]int)
+				for _, r := range prev.Rules {
+					for _, d := range r.AllDomains() {
+						old[d]++
+					}
+				}
+			}
+			if old[site] == 0 {
+				return fmt.Errorf("Правило №%d: %s", i+1, problem)
+			}
+			old[site]--
+		}
+	}
+	return nil
+}
+
 // SaveRulesIn saves cfg as the rules part if g allows it; the engine
 // options stay the current ones, whatever the page had.
 func (c *Controller) SaveRulesIn(g EditGuard, cfg rules.Config) (SaveResult, error) {
@@ -245,12 +273,20 @@ func (c *Controller) SaveRulesIn(g EditGuard, cfg rules.Config) (SaveResult, err
 	}
 	return c.commitWith(func() (settings.Settings, string, bool, error) {
 		c.mu.Lock()
-		defer c.mu.Unlock()
 		editID, err := c.guardLocked(g, cfg)
 		if err != nil {
+			c.mu.Unlock()
 			return settings.Settings{}, "", false, err
 		}
 		st := *c.settings
+		prev, ok := c.configOfLocked(editID)
+		c.mu.Unlock()
+		if !ok {
+			return settings.Settings{}, "", false, errRulesetNotFound
+		}
+		if err := checkEditedSites(*prev, cfg); err != nil {
+			return settings.Settings{}, "", false, err
+		}
 		st.Config = cfg
 		return st, editID, true, nil
 	})

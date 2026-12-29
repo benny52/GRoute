@@ -12,6 +12,14 @@ import (
 	"testing"
 )
 
+func TestGeckoErrorInReport(t *testing.T) {
+	mask := `{"udp":[{"type":"salamander","settings":{"password":"private-marker","packetSize":"0-3000"}}]}`
+	report := importReport(ParseLinks("hy2://demo@node.invalid:443?fm=" + url.QueryEscape(mask) + "#Broken"))
+	if len(report.Skipped) != 1 || !strings.Contains(report.Skipped[0].Reason, "Gecko") || strings.Contains(report.Skipped[0].Reason, "private-marker") {
+		t.Fatal("invalid Gecko configuration was accepted or not safely explained")
+	}
+}
+
 func TestPanelPlainSubscription(t *testing.T) {
 	awg := "[Interface]\r\nPrivateKey = artificial-secret\r\nJc = 4\r\n[Peer]\r\nPublicKey = example\r\n"
 	query := url.Values{

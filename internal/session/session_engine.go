@@ -62,7 +62,7 @@ func Start(cfg Config) (_ *Session, err error) {
 
 	prepare(cfg)
 
-	s.mgr = &tunnels.Manager{Log: log, OnStatus: cfg.OnStatus, LogLine: cfg.HysteriaLog, OnDial: cfg.OnDial, OnHealth: cfg.OnHealth}
+	s.mgr = &tunnels.Manager{Log: log, OnStatus: cfg.OnStatus, LogLine: cfg.HysteriaLog, OnDial: cfg.OnDial}
 	if cfg.Stub {
 		s.stub = &socks5.Server{Username: "stub", Password: "stubpass"}
 		if err := s.stub.Listen("127.0.0.1:0"); err != nil {
@@ -108,6 +108,16 @@ func Start(cfg Config) (_ *Session, err error) {
 	configureCapture(&engCfg, cfg)
 	eng := engine.New(engCfg)
 	s.eng = eng
+	// Routing endpoints only. A temporary server check must not change
+	// the retry interval of active UDP flows.
+	s.mgr.OnHealth = func(id string, st hysteria.Status) {
+		if cfg.OnHealth != nil {
+			cfg.OnHealth(id, st)
+		}
+		if st.State == hysteria.Connected && st.UDPEnabled {
+			eng.UDPReady()
+		}
+	}
 	// The relay listens before the engine routes anything (the engine
 	// needs its port): a connection that comes first has no NAT entry.
 	// Decide and OnDone only follow an entry Lookup found.
@@ -242,9 +252,9 @@ func (s *Session) ResetServer(profile string) {
 // SetRules starts the profiles the new rules need, swaps the rule set (new
 // flows use it) and stops the profiles no longer used.
 func (s *Session) SetRules(set *rules.Set, profiles []hysteria.Profile) {
-	s.mgr.Sync(profiles)
+	kept := s.mgr.Sync(profiles)
+	s.res.Retain(kept)
 	s.eng.Rules.Swap(set)
-	s.retainDNS(profiles) // dns
 }
 
 func (s *Session) Flows() *flows.Registry { return s.eng.Flows }

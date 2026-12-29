@@ -45,6 +45,52 @@ func TestBrowserOff(t *testing.T) {
 	}
 }
 
+func TestBrowserRepeatRestoresPriority(t *testing.T) {
+	for _, host := range []string{".example.com", "www.example.com"} {
+		t.Run(host, func(t *testing.T) {
+			c := browserCtl(t)
+			edit := BrowserEdit{App: "browser.exe", Page: "www.example.com", Sites: []string{".example.com"}, To: "vpn"}
+			above := rules.Rule{Name: "Прямое", Domains: []string{host}, Action: rules.Direct}
+			if _, err := c.BrowserAdd(edit); err != nil {
+				t.Fatal(err)
+			}
+			cfg := c.Settings().Config
+			cfg.DefaultAction = rules.Direct
+			cfg.Rules = append([]rules.Rule{above}, cfg.Rules...)
+			if _, err := c.SaveRulesIn(EditGuard{}, cfg); err != nil {
+				t.Fatal(err)
+			}
+			before := c.SettingsRev()
+			got, err := c.BrowserAdd(edit)
+			if err != nil || got.Same != 1 || got.Raised != "Прямое" || len(got.Lost) != 0 || got.Rev == before {
+				t.Fatalf("repeat: %+v %v", got, err)
+			}
+			rs := c.Settings().Rules
+			if len(rs) != 2 || rs[1].Name != "Прямое" || len(rs[0].Domains) != 1 {
+				t.Fatalf("unexpected rules: %+v", rs)
+			}
+			if again, err := c.BrowserAdd(edit); err != nil || again.Raised != "" || again.Rev != got.Rev {
+				t.Fatalf("redundant save: %+v %v", again, err)
+			}
+		})
+	}
+}
+
+func TestBrowserRepeatResetsHostException(t *testing.T) {
+	c := browserCtl(t)
+	site := BrowserEdit{App: "browser.exe", Page: "www.example.com", Sites: []string{".example.com"}, To: "vpn"}
+	if _, err := c.BrowserAdd(site); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.BrowserAdd(BrowserEdit{Page: site.Page, Sites: []string{site.Page}, To: "direct"}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := c.BrowserAdd(site)
+	if err != nil || got.Moved != 1 || len(got.Lost) != 0 || len(c.Settings().Rules) != 1 {
+		t.Fatalf("whole site did not replace the exception: %+v %v", got, err)
+	}
+}
+
 func TestBrowserAddTiers(t *testing.T) {
 	c := browserCtl(t)
 	if _, err := c.SaveRulesIn(EditGuard{}, rules.Config{DefaultAction: rules.Direct, Rules: []rules.Rule{

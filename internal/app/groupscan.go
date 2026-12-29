@@ -160,7 +160,10 @@ func (c *Controller) scanRound(ctx context.Context) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			ok := c.scanOne(ctx, p, rawURL)
+			ok, current := c.scanOne(ctx, p, rawURL)
+			if !current {
+				return
+			}
 			mu.Lock()
 			results[p.ID] = ok
 			mu.Unlock()
@@ -172,7 +175,8 @@ func (c *Controller) scanRound(ctx context.Context) {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.sess != sess {
+	currentURL, _ := c.groupsFile.Probe.Effective()
+	if c.sess != sess || currentURL != rawURL {
 		return
 	}
 	if c.scanned == nil {
@@ -215,27 +219,31 @@ func sameSet(a, b []string) bool {
 	return true
 }
 
-// scanOne measures one member through a temporary endpoint.
-func (c *Controller) scanOne(ctx context.Context, p hysteria.Profile, rawURL string) bool {
+// scanOne measures one member through a temporary endpoint. A superseded
+// probe cannot change the set of servers chosen for a large group.
+func (c *Controller) scanOne(ctx context.Context, p hysteria.Profile, rawURL string) (ok, current bool) {
 	ep, release := c.acquire(p)
 	defer release()
 	if ep == nil {
-		return false
+		return false, true
 	}
 	if _, err := waitConnectedCtx(ctx, ep, connectWait(p, probeConnectWait)); err != nil {
-		return false
+		return false, true
 	}
 	pctx, cancel := context.WithTimeout(ctx, groups.ProbeTimeout+time.Second)
 	defer cancel()
+	report := c.groupsRT.BeginProbeFor(p.ID, rawURL)
+	if report == nil {
+		return false, false
+	}
 	rtt, err := groups.ProbeOnce(pctx, func(ctx context.Context, dst socks5.Addr) (net.Conn, error) {
 		cl := ep.SOCKS()
 		return cl.Connect(ctx, dst)
 	}, rawURL, nil)
 	if ctx.Err() != nil {
-		return false
+		return false, false
 	}
-	c.groupsRT.NoteProbe(p.ID, rtt, err)
-	return err == nil
+	return err == nil, report(rtt, err)
 }
 
 // rechooseLocked picks a large group's running members. Failover keeps

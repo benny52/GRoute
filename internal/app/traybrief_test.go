@@ -49,13 +49,6 @@ func TestServersBrief(t *testing.T) {
 
 func TestZapretBriefAndSwitch(t *testing.T) {
 	c, _ := zapFixture(t)
-	changed := make(chan struct{}, 64)
-	c.OnChange = func() { // before anything runs that reports changes
-		select {
-		case changed <- struct{}{}:
-		default:
-		}
-	}
 	if b := c.ZapretBrief(); b.Shown || b.Enabled {
 		t.Fatalf("%+v", b)
 	}
@@ -78,12 +71,28 @@ func TestZapretBriefAndSwitch(t *testing.T) {
 	if err := c.SetZapretEnabled(true); err != nil || !c.ZapretBrief().Enabled {
 		t.Fatalf("%v", err)
 	}
+}
+
+func TestZapretBriefRefreshAfterContention(t *testing.T) {
+	// No runner here: a delayed status event from Start or Stop must
+	// not stand in for the notification from the lock waiter.
+	c, _ := zapFixture(t)
+	c.zapretCfg.Enabled = true
+	c.zapretCfg.Targets = []zapret.Target{zapret.Discord, zapret.YouTube}
+	changed := make(chan struct{}, 1)
+	c.OnChange = func() { // before anything runs that reports changes
+		select {
+		case changed <- struct{}{}:
+		default:
+		}
+	}
+	b := c.ZapretBrief()
+	if !b.Enabled || !b.Shown {
+		t.Fatalf("initial brief: %+v", b)
+	}
 	// An apply or a pick under way: the last answer, at once; and once it
 	// is over the controller says so, for the tray to ask again.
 	c.zapretMu.Lock()
-	for len(changed) > 0 {
-		<-changed
-	}
 	b = c.ZapretBrief()
 	c.zapretCfg.Enabled = false // what the holder of the lock did meanwhile
 	c.zapretMu.Unlock()
@@ -94,6 +103,11 @@ func TestZapretBriefAndSwitch(t *testing.T) {
 	case <-changed:
 	case <-time.After(5 * time.Second):
 		t.Fatal("no change reported after the lock was free")
+	}
+	// Another apply could already hold the lock when the tray reacts.
+	// It must then see the completed change in the cached answer.
+	if cached := c.zapretBrief.Load(); cached == nil || cached.Enabled {
+		t.Fatal("stale cached answer after the change notification")
 	}
 	if c.ZapretBrief().Enabled {
 		t.Fatal("the old answer after the lock was free")

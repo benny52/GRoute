@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -38,9 +39,11 @@ type GUI struct {
 	dispatchOnce sync.Once
 	dispatchFn   uirpc.Handler
 
-	notice   string
-	quitOnce sync.Once
-	quitCh   chan struct{}
+	notice     string
+	noticeOnce sync.Once
+	updating   atomic.Bool
+	quitOnce   sync.Once
+	quitCh     chan struct{}
 
 	cli cliState // hyroutectl's socket (cli_darwin.go)
 }
@@ -152,6 +155,10 @@ const reconnectMarker = "reconnect-after-update"
 // then the service exits and launchd starts the new one. The windows and
 // the menu bar icon start their new versions.
 func (g *GUI) ApplyAppUpdate() error {
+	return g.runAppUpdate(true, g.applyAppUpdate)
+}
+
+func (g *GUI) applyAppUpdate() error {
 	dir, ver, err := g.ctl.ReadyUpdate()
 	if err != nil {
 		return err

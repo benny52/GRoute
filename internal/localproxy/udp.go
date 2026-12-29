@@ -89,12 +89,11 @@ const (
 
 // Timing (variables for tests).
 var (
-	associateTimeout = 10 * time.Second       // opening the association through the tunnel
-	udpIdle          = 10 * time.Minute       // no datagram either way: the association is closed
-	udpRetryEvery    = 30 * time.Second       // SharedUDP: rebinding a port that did not open
-	ownerNegTTL      = 5 * time.Second        // a source whose owner was read is not looked up again for this long, as long as the cached answer rejects it
-	ownerRetry       = 250 * time.Millisecond // a source whose lookup failed (table not read) is looked up again after this
-	readErrPause     = 50 * time.Millisecond  // after an unknown socket read error
+	udpIdle       = 10 * time.Minute       // no datagram either way: the association is closed
+	udpRetryEvery = 30 * time.Second       // SharedUDP: rebinding a port that did not open
+	ownerNegTTL   = 5 * time.Second        // a source whose owner was read is not looked up again for this long, as long as the cached answer rejects it
+	ownerRetry    = 250 * time.Millisecond // a source whose lookup failed (table not read) is looked up again after this
+	readErrPause  = 50 * time.Millisecond  // after an unknown socket read error
 )
 
 // localPeer reports whether a control connection's peer is this computer:
@@ -406,7 +405,7 @@ func (s *Server) associate(c net.Conn, req socks5.Addr) {
 		}
 		p = s.newPort(pc, false)
 	}
-	ctx, cancel := context.WithTimeout(s.ctx, associateTimeout)
+	ctx, cancel := s.dialContext(AssociateTimeout)
 	up, err := s.AssociateUDP(ctx)
 	cancel()
 	if err != nil {

@@ -185,7 +185,13 @@ func (c *Cache) AddAnswer(tcp bool, client, server netip.AddrPort, msg []byte) (
 // else is accepted, so no one but the resolver HyRoute asked can add
 // pairs. HyRoute's own injected answers never pass the DNS sniff handle,
 // so this is the only way their pairs reach the cache.
-func (c *Cache) AddAnswerFor(query, answer []byte) (n int, err error) {
+func (c *Cache) AddAnswerFor(query, answer []byte) (int, error) {
+	return c.AddAnswerForAge(query, answer, 0)
+}
+
+// AddAnswerForAge handles a full upstream answer from the resolver cache.
+// Age is measured from the original lookup, not the latest cache hit.
+func (c *Cache) AddAnswerForAge(query, answer []byte, age time.Duration) (n int, err error) {
 	defer func() {
 		if recover() != nil {
 			n, err = 0, ErrNotResponse
@@ -211,7 +217,7 @@ func (c *Cache) AddAnswerFor(query, answer []byte) (n int, err error) {
 	if ah.ID != qh.ID || aq.Type != qq.Type || aq.Class != qq.Class || !strings.EqualFold(aq.Name.String(), qq.Name.String()) {
 		return 0, ErrUnsolicited
 	}
-	return c.AddResponse(answer)
+	return c.addResponse(answer, max(age, 0))
 }
 
 func newQueryKey(tcp bool, client, server netip.AddrPort, id uint16, q dnsmessage.Question) queryKey {
@@ -234,7 +240,11 @@ func unframe(payload []byte) ([]byte, bool) {
 // Sites). The ECH public names of HTTPS/SVCB answers are kept too
 // (PublicName). Returns pairs added. It is not matched to a query: every
 // DNS answer from the network goes through AddAnswer.
-func (c *Cache) AddResponse(msg []byte) (n int, err error) {
+func (c *Cache) AddResponse(msg []byte) (int, error) {
+	return c.addResponse(msg, 0)
+}
+
+func (c *Cache) addResponse(msg []byte, age time.Duration) (n int, err error) {
 	// The message comes from the network: a parser bug (such as
 	// GO-2026-5942) must cost this message, not the process.
 	defer func() {
@@ -296,16 +306,23 @@ func (c *Cache) AddResponse(msg []byte) (n int, err error) {
 		query = rules.NormalizeDomain(qs[0].Name.String())
 	}
 	now := c.now()
+	// Apply the routing cache's minimum and maximum once, at receipt.
+	received := now.Add(-age)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	for _, p := range pub[:min(len(pub), 16)] {
-		c.addPublicLocked(p.name, now.Add(min(c.clamp(p.ttl), maxPublicTTL)))
+		if exp := received.Add(min(c.clamp(p.ttl), maxPublicTTL)); exp.After(now) {
+			c.addPublicLocked(p.name, exp)
+		}
 	}
 	n = 0
 	tried := 0
 add:
 	for _, r := range addrs {
-		exp := now.Add(c.clamp(r.ttl))
+		exp := received.Add(c.clamp(r.ttl))
+		if !exp.After(now) {
+			continue
+		}
 		names := chain(r.name, aliases, query)
 		// The chain is one site, named after the query when it leads there.
 		site := r.name

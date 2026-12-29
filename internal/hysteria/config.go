@@ -10,6 +10,8 @@ import (
 type RunOptions struct {
 	// ServerIP, when valid, replaces Host in the server field (pin IP mode).
 	ServerIP string
+	// UDPRelay is the private loopback endpoint used for port hopping.
+	UDPRelay string
 	// SOCKS5 inbound on loopback, with random credentials so other local
 	// processes cannot use the tunnel.
 	SOCKSListen   string
@@ -106,6 +108,9 @@ func BuildConfig(p *Profile, o RunOptions) ([]byte, error) {
 			sni = p.Host
 		}
 	}
+	if o.UDPRelay != "" && sni == "" {
+		sni = p.Host
+	}
 	c := yConfig{
 		Server:   ServerString(host, p.Ports),
 		Auth:     p.Auth,
@@ -115,6 +120,9 @@ func BuildConfig(p *Profile, o RunOptions) ([]byte, error) {
 			Username: o.SOCKSUsername,
 			Password: o.SOCKSPassword,
 		},
+	}
+	if o.UDPRelay != "" {
+		c.Server = o.UDPRelay
 	}
 	// Hysteria checks pinSHA256 in addition to the CA chain, so a pinned
 	// self-signed certificate would still fail with "unknown authority".

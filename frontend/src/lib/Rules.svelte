@@ -373,11 +373,39 @@
     persist(next).catch(() => {});
   }
 
-  function remove(i: number) {
-    if (!confirm(`Удалить правило «${title(s!.rules[i])}»?`)) return;
+  // WKWebView needs a UI delegate for window.confirm. Keep the dialog in
+  // the page and never apply a captured index to a refreshed ruleset.
+  let deletion = $state.raw<{ list: Settings; index: number; trigger: HTMLButtonElement } | null>(null);
+
+  function focusCancel(el: HTMLButtonElement) {
+    el.focus();
+  }
+
+  function closeDeletion(confirmed = false) {
+    const target = deletion;
+    if (!target) return;
+    deletion = null;
+    target.trigger.focus();
+    if (!confirmed) return;
+    if (s !== target.list) {
+      toast({ tone: 'info', text: () => 'Список изменился. Выберите правило для удаления ещё раз.' });
+      return;
+    }
     const next = clone();
-    next.rules.splice(i, 1);
-    persist(next).catch(() => {});
+    next.rules.splice(target.index, 1);
+    persist(next).catch((e) => toast({ tone: 'error', text: () => hide(errText(e)) }));
+  }
+
+  function deletionKey(e: KeyboardEvent) {
+    if (!deletion) return;
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      closeDeletion();
+    } else if (e.key === 'Tab') {
+      e.preventDefault();
+      const buttons = document.querySelectorAll<HTMLButtonElement>('#delete-rule button');
+      buttons[document.activeElement === buttons[0] ? 1 : 0]?.focus();
+    }
   }
 
   function setDefault(action: 'tunnel' | 'direct' | 'block', profile = '') {
@@ -435,6 +463,8 @@
 
   const main = $derived(mainTarget());
 </script>
+
+<svelte:window onkeydown={deletionKey} />
 
 <div class="page-wrap">
   <header class="row">
@@ -511,7 +541,7 @@
   {#if s}
     <div class="row tools">
       {#if s.rules.length > 1}
-        <input class="grow search" type="text" placeholder="Найти правило: сайт, программа, название или сервер" bind:value={query} />
+        <input class="grow search" type="text" placeholder="Найти правило" aria-label="Найти правило" title="Поиск по сайту, программе, названию или серверу" bind:value={query} />
         {#if q}<span class="muted small found">{foundCount} из {s.rules.length}</span>{/if}
         <div class="seg">
           <button class:on={!dense} onclick={() => setCompact(false)} title="Название и под ним сайты и программы">Крупно</button>
@@ -573,11 +603,11 @@
             <span></span>
           </label>
           {#snippet conditions(full: boolean)}
-              {#each hitsFirst(r.apps ?? [], (a) => a.pattern).slice(0, full ? undefined : 3) as a}<span class="tag" class:hit={!!q && has(a.pattern)}><Icon name="app" size={12} />{appLabel(a.pattern)}</span>{/each}
+              {#each hitsFirst(r.apps ?? [], (a) => a.pattern).slice(0, full ? undefined : 3) as a}<span class="tag" class:hit={!!q && has(a.pattern)}><Icon name="app" size={12} /><span class="ellipsis">{appLabel(a.pattern)}</span></span>{/each}
               {#each hitsFirst(r.domains ?? [], (d) => d + ' ' + siteLabel(d)).slice(0, full ? undefined : 4) as d}
                 {@const il = itemLabel(d)}
                 <span class="tag" class:hit={!!q && (has(d) || has(siteLabel(d)))} class:geo={il?.geo} class:miss={!!il?.missing} title={il?.geo ? il.tip : hide(il?.tip)}
-                  ><Icon name={il?.missing ? 'alert' : il?.geo ? 'database' : 'globe'} size={12} />{il?.geo ? siteLabel(d) : hide(siteLabel(d))}{#if il?.geo}<span
+                  ><Icon name={il?.missing ? 'alert' : il?.geo ? 'database' : 'globe'} size={12} /><span class="ellipsis">{il?.geo ? siteLabel(d) : hide(siteLabel(d))}</span>{#if il?.geo}<span
                       class="src">{il.kind}</span
                     >{/if}</span
                 >
@@ -587,7 +617,7 @@
           {/snippet}
           {#if dense}
             <div class="body">
-              <button class="rule-title t ellipsis" onclick={() => openEditor(i, JSON.parse(JSON.stringify(r)), 'Правило')}>{title(r)}</button>
+              <button class="rule-title t ellipsis" title={title(r)} onclick={() => openEditor(i, JSON.parse(JSON.stringify(r)), 'Правило')}>{title(r)}</button>
               <button class="condition-toggle" aria-label={`${isExpanded ? 'Свернуть' : 'Раскрыть'} условия правила «${title(r)}»`}
                 aria-expanded={isExpanded} onclick={() => expandedConditions = isExpanded ? '' : conditionKey}>
                 <span class="what">{@render conditions(false)}</span>
@@ -596,7 +626,7 @@
             </div>
           {:else}
             <button class="body" onclick={() => openEditor(i, JSON.parse(JSON.stringify(r)), 'Правило')}>
-              <span class="t ellipsis">{title(r)}</span>
+              <span class="t ellipsis" title={title(r)}>{title(r)}</span>
               <span class="what">{@render conditions(false)}</span>
             </button>
           {/if}
@@ -607,7 +637,7 @@
             <button class="icon" onclick={() => move(i, i + 1)} disabled={i === s.rules.length - 1 || !!q} title={q ? 'Очистите поиск, чтобы менять порядок' : 'Ниже'}
               ><Icon name="down" size={16} /></button
             >
-            <button class="icon danger" onclick={() => remove(i)} title="Удалить"><Icon name="trash" size={16} /></button>
+            <button class="icon danger" onclick={(e) => (deletion = { list: s!, index: i, trigger: e.currentTarget })} title="Удалить"><Icon name="trash" size={16} /></button>
           </div>
           {#if isExpanded}
             <div class="expanded-conditions">{@render conditions(true)}</div>
@@ -668,6 +698,19 @@
 
 {#if bulk}
   <BulkAssignments currentId={editId} onclose={() => (bulk = false)} onapplied={() => { bulk = false; void load(); }} />
+{/if}
+
+{#if deletion}
+  <div class="backdrop" role="presentation" onclick={(e) => e.target === e.currentTarget && closeDeletion()}>
+    <div id="delete-rule" class="dialog" role="alertdialog" aria-modal="true" aria-labelledby="delete-title" aria-describedby="delete-name">
+      <h2 id="delete-title">Удалить правило?</h2>
+      <p id="delete-name">{title(deletion.list.rules[deletion.index])}</p>
+      <div class="actions">
+        <button use:focusCancel onclick={() => closeDeletion()}>Отмена</button>
+        <button class="danger" onclick={() => closeDeletion(true)}>Удалить</button>
+      </div>
+    </div>
+  </div>
 {/if}
 
 {#if editing}
@@ -841,16 +884,19 @@
 <style>
   .wizard { position: fixed; inset: 0; z-index: 30; background: var(--bg); display: flex; flex-direction: column; animation: fade 0.15s ease-out; }
   .wtop { display: flex; align-items: center; gap: 10px; padding: 14px 24px; font-size: 15px; }
+  #delete-rule { width: min(420px, 94vw); }
+  #delete-name { overflow-wrap: anywhere; }
+  @media (max-width: 899px) { header > .grow { min-width: 100%; } }
   .page-wrap { display: grid; gap: 16px; min-width: 0; grid-template-columns: minmax(0,1fr); }
   header { align-items: flex-start; gap: 10px; }
   /* The title keeps its width: the buttons go to the next line instead. */
   header > .grow { min-width: 280px; }
   .sub { margin: 4px 0 0; }
-  .list { display: grid; gap: 8px; }
+  .list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
 
   .tools { gap: 10px; align-items: center; }
   .bulk-button { margin-inline-start: auto; }
-  .search { max-width: 460px; }
+  .search { max-width: 460px; flex-basis: 170px; }
   .found { white-space: nowrap; }
   .num { color: var(--faint); font-size: 12px; min-width: 18px; text-align: right; font-variant-numeric: tabular-nums; flex: none; }
   .tag.hit { outline: 1px solid var(--accent); color: var(--text); }
@@ -877,14 +923,19 @@
   .rule.over { border-color: var(--accent); border-style: dashed; }
   .rule.off .body, .rule.off .pill { opacity: 0.45; }
   .grip { cursor: grab; color: var(--faint); display: grid; }
-  .body { flex: 1; min-width: 0; flex-direction: column; align-items: flex-start; gap: 4px; background: none; padding: 2px 4px; text-align: left; }
+  .body { flex: 1 1 150px; min-width: 0; flex-direction: column; align-items: flex-start; gap: 4px; background: none; padding: 2px 4px; text-align: left; }
   .body:hover:not(:disabled) { background: none; }
   .body:hover .t { color: var(--accent); }
   .t { font-weight: 600; max-width: 100%; }
-  .what { display: flex; flex-wrap: wrap; gap: 4px; }
-  .tag { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; padding: 1px 8px; border-radius: 999px; background: var(--surface-2); color: var(--muted); }
+  .what { display: flex; max-width: 100%; flex-wrap: wrap; gap: 4px; }
+  .tag { display: inline-flex; max-width: 100%; align-items: center; gap: 4px; font-size: 12px; padding: 1px 8px; border-radius: 999px; background: var(--surface-2); color: var(--muted); }
+  .rule > .pill { display: block; }
+  .tag :global(svg) { flex: none; }
+  @media (max-width: 600px) {
+    .rule > .pill, .list.dense .rule > .pill { max-width: calc(100% - 26px); }
+  }
   .rule > :global(svg) { color: var(--faint); flex: none; }
-  .acts { display: flex; gap: 0; }
+  .acts { display: flex; gap: 0; margin-left: auto; }
   .problems { flex-basis: 100%; display: grid; gap: 2px; padding-left: 68px; font-size: 12.5px; color: var(--warn); }
   .problems span { display: flex; gap: 6px; align-items: center; }
   .problems span.info { color: var(--muted); }
@@ -903,8 +954,8 @@
   .rest-fb { padding: 6px 16px 0; }
   .rest { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-top: 6px; border-style: dashed; }
 
-  .tpls { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
-  .schemes { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 8px; }
+  .tpls { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(165px, 100%), 1fr)); gap: 8px; }
+  .schemes { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(260px, 100%), 1fr)); gap: 8px; }
   .scheme { border: 1.5px solid color-mix(in srgb, var(--accent) 35%, var(--border)); }
   .tgroup { font-size: 12px; font-weight: 650; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; margin: 14px 0 6px; }
   .tscroll { max-height: 64vh; overflow: auto; padding-right: 4px; }

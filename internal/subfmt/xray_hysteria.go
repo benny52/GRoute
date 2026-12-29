@@ -82,21 +82,21 @@ func (r *Result) xrayHysteria(name string, raw json.RawMessage) {
 	// The native Hysteria client also negotiates h3.
 	var hop json.RawMessage
 	for _, m := range ss.FinalMask.UDP {
-		switch m.Type {
-		case "salamander":
+		switch strings.ToLower(m.Type) {
+		case "salamander", "gecko":
 			var s struct {
 				Password   string
 				PacketSize json.RawMessage
 			}
 			if json.Unmarshal(m.Settings, &s) != nil || s.Password == "" || l.ObfsType != "" {
-				r.fail(name, errors.New("некорректная маска salamander для Hysteria 2"))
+				r.fail(name, errors.New("некорректная маска обфускации Hysteria 2"))
 				return
 			}
-			if len(s.PacketSize) > 0 && string(s.PacketSize) != "null" && string(s.PacketSize) != `""` {
-				r.fail(name, errors.New("настройка packetSize маски salamander не переносится"))
+			l.ObfsType, l.ObfsPassword = strings.ToLower(m.Type), s.Password
+			if err := l.SetPacketSize(strings.Trim(string(s.PacketSize), `"`)); err != nil {
+				r.fail(name, errors.New("некорректный packetSize маски Gecko"))
 				return
 			}
-			l.ObfsType, l.ObfsPassword = "salamander", s.Password
 		case "udphop":
 			if hop != nil {
 				r.fail(name, errors.New("несколько масок udphop не поддерживаются"))
@@ -180,20 +180,15 @@ func applyHysteriaHop(l *hy2uri.Link, raw json.RawMessage) error {
 	if ports == "" {
 		return nil
 	}
-	if h.Mode != "" && h.Mode != "intervalremote" && h.Mode != "intervallocal,intervalremote" {
+	if mode := strings.ToLower(h.Mode); mode != "" && mode != "intervalremote" && mode != "intervallocal,intervalremote" {
 		return errors.New("неподдерживаемый режим смены порта Hysteria 2")
 	}
 	if _, err := hy2uri.ParsePorts(ports); err != nil {
 		return errors.New("некорректный диапазон портов Hysteria 2")
 	}
 	l.Ports = hy2uri.NormalizePorts(ports)
-	if len(h.Interval) > 0 && string(h.Interval) != "null" {
-		v := strings.Trim(string(h.Interval), "\"")
-		n, err := strconv.Atoi(v)
-		if err != nil || n < 5 || n > 3600 {
-			return errors.New("неподдерживаемый интервал смены порта Hysteria 2")
-		}
-		l.HopInterval = strconv.Itoa(n) + "s"
+	if err := l.SetXrayHopInterval(h.Interval); err != nil {
+		return errors.New("неподдерживаемый интервал смены порта Hysteria 2")
 	}
 	return nil
 }

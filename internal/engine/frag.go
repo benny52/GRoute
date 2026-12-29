@@ -735,19 +735,21 @@ func (c *Core) fragDeliver(asm *packet.Assembly[divert.Address], dst netip.Addr)
 // recorded in the DNS cache here: the sniff handle saw only its first
 // fragment, which does not parse, so without this the answer would be
 // rejected as unmatched and the name would never be cached.
-func (c *Core) injectDirect(p *packet.Packet, addr *divert.Address) {
+func (c *Core) injectDirect(p *packet.Packet, addr *divert.Address, pid uint32) {
 	if o, ok := p.Orig.(*fragOrigin); ok {
 		if p.Proto == packet.ProtoUDP && p.DstPort() == 53 {
 			c.DNS.AddQuery(false, p.Src(), p.Dst(), p.Payload()) // error ignored, as in HandleDNS
 		}
-		if c.Opt.WindowsTUN {
-			// DIRECT sends a UDP payload through a socket, which needs the whole datagram.
-			c.Inject(p.Buf, addr)
+		if !c.Opt.WindowsTUN {
+			for i := range o.raws {
+				c.Inject(o.raws[i], &o.addrs[i])
+			}
 			return
 		}
-		for i := range o.raws {
-			c.Inject(o.raws[i], &o.addrs[i])
-		}
+	}
+	// Wintun sends through a physical UDP socket, always a whole datagram.
+	if c.directUDP != nil {
+		c.directUDP(p, pid)
 		return
 	}
 	c.Inject(p.Buf, addr)
@@ -765,10 +767,9 @@ func (c *Core) tooBig(rec *flows.Record, size, limit int, dst netip.AddrPort) {
 	}
 }
 
-// replayWhole replays a parked reassembled datagram (newFlow): its own
-// guard, so that a panic costs only this datagram, not the rest of the
-// flow's parked packets.
-func (c *Core) replayWhole(pp *pendingPkt) {
+// replayWhole sends a parked UDP packet using the published decision,
+// without re-entering the pending queue. Preserve any original fragments.
+func (c *Core) replayWhole(pp *pendingPkt, uf *udpFlow, key nat.FlowKey) {
 	defer c.guard("packet")
 	if c.replayHook != nil {
 		c.replayHook()
@@ -778,8 +779,27 @@ func (c *Core) replayWhole(pp *pendingPkt) {
 		c.Malformed.Add(1)
 		return
 	}
-	p.Orig = pp.orig
-	c.udpOut(&p, &pp.addr)
+	if pp.orig != nil {
+		p.Orig = pp.orig
+	}
+	if c.Opt.WindowsTUN && c.OwnerFallback != nil {
+		// The port can change hands even during the first send. This
+		// worker still holds the pending key, so decide in place.
+		pid, known := c.OwnerFallback(packet.ProtoUDP, key.Src, key.Dst)
+		if !known || pid != uf.rec.PID {
+			c.mu.Lock()
+			if c.udp[key] != uf {
+				c.mu.Unlock()
+				return
+			}
+			delete(c.udp, key)
+			c.mu.Unlock()
+			c.Flows.Close(uf.rec, time.Now())
+			c.decide(&p, &pp.addr, packet.ProtoUDP, key, pid, known, "iphelper", nil)
+			return
+		}
+	}
+	c.udpApply(uf, &p, &pp.addr, key)
 }
 
 // pendSize is what parking p costs in pendBytes.

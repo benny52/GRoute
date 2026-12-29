@@ -436,7 +436,7 @@ func (c *Core) resolveUDP(j *udpQuery, d dnspolicy.Decision) {
 		noTC := a.Is6() && a.IsLinkLocalUnicast()
 		out, trunc, rerr := dnsproxy.Reply(j.q, msg, dnsproxy.ReplyOpts{Max: j.q.MaxUDP(), Age: age, Tunnel: d.Via == dnspolicy.ViaTunnel, NoTC: noTC})
 		if rerr == nil {
-			c.DNS.AddAnswerFor(dnsproxy.UpstreamQuery(j.q), msg)
+			c.DNS.AddAnswerForAge(dnsproxy.UpstreamQuery(j.q), msg, age)
 			outcome := dnspolicy.OutDirect
 			if d.Via == dnspolicy.ViaTunnel {
 				outcome = dnspolicy.OutTunnel
@@ -653,7 +653,7 @@ func (s *dnsConn) message(msg []byte) bool {
 		if err == nil {
 			out, _, rerr := dnsproxy.Reply(q, up, dnsproxy.ReplyOpts{Max: 65535, Age: age, Tunnel: d.Via == dnspolicy.ViaTunnel})
 			if rerr == nil {
-				c.DNS.AddAnswerFor(dnsproxy.UpstreamQuery(q), up)
+				c.DNS.AddAnswerForAge(dnsproxy.UpstreamQuery(q), up, age)
 				outcome := dnspolicy.OutDirect
 				if d.Via == dnspolicy.ViaTunnel {
 					outcome = dnspolicy.OutTunnel

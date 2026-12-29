@@ -132,6 +132,8 @@ type memberState struct {
 	ewma, last    time.Duration
 	measured      bool
 	probeAt       time.Time
+	probeStarted  uint64 // probes numbered in start order, even within one clock tick
+	probeThrough  uint64 // completed or invalidated by a connection or session change
 	probeErr      string
 	probeFails    int
 	failSince     time.Time   // first failed probe of the current run
@@ -165,12 +167,15 @@ type Runtime struct {
 	now   func() time.Time
 	randN func(n int) int
 
-	defs atomic.Pointer[compiled]
+	defs      atomic.Pointer[compiled]
+	udpHealth atomic.Uint64
+	udpExpiry atomic.Pointer[udpPenalty]
 
-	mu    sync.Mutex
-	grp   map[string]*groupState
-	mem   map[string]*memberState
-	every time.Duration // probe interval (peer window)
+	mu       sync.Mutex
+	grp      map[string]*groupState
+	mem      map[string]*memberState
+	every    time.Duration // probe interval (peer window)
+	probeURL string        // effective target, never logged
 }
 
 // NewRuntime returns a runtime without groups.
@@ -226,19 +231,36 @@ func (r *Runtime) SetGroups(list []Group) {
 	r.mu.Unlock()
 }
 
-// SetInterval is the probe interval (how recent a peer's passed probe must
-// be for a member's failures to count, ProbePeerWindow × interval).
-func (r *Runtime) SetInterval(every time.Duration) {
-	if every <= 0 {
-		every = DefaultInterval
-	}
+// ConfigureProbe reports a change of target. Measurements at two different
+// URLs cannot establish which member is down or which is faster. Keep
+// connection history and dial penalties, even when the URL changes.
+func (r *Runtime) ConfigureProbe(p *Probe) bool {
+	url, every := p.Effective()
 	r.mu.Lock()
+	defer r.mu.Unlock()
 	r.every = every
-	r.mu.Unlock()
+	if url == r.probeURL {
+		return false
+	}
+	r.probeURL = url
+	for _, st := range r.mem {
+		st.probeThrough = st.probeStarted
+		st.ewma, st.last, st.measured = 0, 0, false
+		st.probeAt, st.lastOK, st.failSince = time.Time{}, time.Time{}, time.Time{}
+		st.probeErr, st.probeFails, st.fails = "", 0, nil
+		st.probed, st.forceProbe = false, true
+	}
+	return true
 }
 
 // IsGroup reports a known group (after SetGroups).
 func (r *Runtime) IsGroup(id string) bool { return r.defs.Load().groups[id] != nil }
+
+// HasMember reports whether the current definition includes member.
+func (r *Runtime) HasMember(group, member string) bool {
+	g := r.defs.Load().groups[group]
+	return g != nil && indexOf(g.Members, member) >= 0
+}
 
 // Members lists a group's existing members, nil if it is no group.
 func (r *Runtime) Members(id string) []string {
@@ -401,6 +423,55 @@ func (r *Runtime) serverHealthyLocked(id string, now time.Time) bool {
 	return true
 }
 
+// A standalone fallback becomes eligible when its dial penalty expires,
+// even if no probe or dial has completed in the meantime.
+type udpPenalty struct {
+	until time.Time
+	now   func() time.Time
+}
+
+// UDPHealthVersion changes when a probe, a connection streak or a penalty
+// expiry can alter the pick. Only the first packet past a deadline needs
+// to rescan the penalties; no timer or per-flow polling is needed.
+func (r *Runtime) UDPHealthVersion() uint64 {
+	if p := r.udpExpiry.Load(); p != nil && !p.now().Before(p.until) {
+		r.mu.Lock()
+		if r.udpExpiry.Load() == p {
+			now := r.now()
+			var next time.Time
+			for _, st := range r.mem {
+				until := st.lastErrAt.Add(PenaltyFor)
+				if st.streak >= ChainStreak && until.After(now) && (next.IsZero() || until.Before(next)) {
+					next = until
+				}
+			}
+			r.udpHealth.Add(1)
+			if next.IsZero() {
+				r.udpExpiry.Store(nil)
+			} else {
+				r.udpExpiry.Store(&udpPenalty{next, r.now})
+			}
+		}
+		r.mu.Unlock()
+	}
+	return r.udpHealth.Load()
+}
+
+// UDPHealthy uses the same health criteria as a new UDP pick, without
+// choosing another member (in particular, without advancing round-robin).
+func (r *Runtime) UDPHealthy(group, member string) bool {
+	if group == "" {
+		return r.ServerHealthy(member)
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	g := r.defs.Load().groups[group]
+	if g == nil || indexOf(g.Members, member) < 0 {
+		return true // a definition change alone does not move an existing flow
+	}
+	return r.evalMember(g, member, true, modeUDP, r.now()).healthy
+}
+
 // anyPeerOK: another server's probe passed since, recently.
 func (r *Runtime) anyPeerOK(id string, since, now time.Time) bool {
 	window := ProbePeerWindow * r.every
@@ -438,23 +509,27 @@ type eval struct {
 	probeBad                bool
 }
 
+func (r *Runtime) evalMember(g *Group, id string, usable bool, m mode, now time.Time) eval {
+	st := r.state(id)
+	e := eval{usable: usable, streak: r.streakState(st, g.SwitchAfterErrors, m, now), probeBad: r.probeBad(id, st, now)}
+	e.healthy = e.usable && !e.probeBad && e.streak != stPenalised
+	// Stable: up, and no penalty or failed probe for RevertAfter (a
+	// member that just failed is not taken back at once).
+	since := st.upSince
+	if st.recoveredAt.After(since) {
+		since = st.recoveredAt
+	}
+	if f := st.lastFail(); f.After(since) {
+		since = f
+	}
+	e.stable = e.healthy && !st.upSince.IsZero() && now.Sub(since) >= RevertAfter
+	return e
+}
+
 func (r *Runtime) evalLocked(g *Group, us []bool, m mode, now time.Time) []eval {
 	out := make([]eval, len(g.Members))
 	for i, id := range g.Members {
-		st := r.state(id)
-		e := eval{usable: us[i], streak: r.streakState(st, g.SwitchAfterErrors, m, now), probeBad: r.probeBad(id, st, now)}
-		e.healthy = e.usable && !e.probeBad && e.streak != stPenalised
-		// Stable: up, and no penalty or failed probe for RevertAfter (a
-		// member that just failed is not taken back at once).
-		since := st.upSince
-		if st.recoveredAt.After(since) {
-			since = st.recoveredAt
-		}
-		if f := st.lastFail(); f.After(since) {
-			since = f
-		}
-		e.stable = e.healthy && !st.upSince.IsZero() && now.Sub(since) >= RevertAfter
-		out[i] = e
+		out[i] = r.evalMember(g, id, us[i], m, now)
 	}
 	return out
 }
@@ -737,11 +812,15 @@ func (r *Runtime) NoteState(member string, up bool) {
 	st := r.stateFor(member)
 	switch {
 	case up && st.upSince.IsZero():
+		st.probeThrough = st.probeStarted
 		st.upSince = r.now()
 		st.forceProbe = true
 		st.probeFails, st.failSince, st.fails = 0, time.Time{}, nil
 		st.streak, st.lastErrDst, st.trialAt, st.penaltyLogged = 0, "", time.Time{}, false
 	case !up:
+		if !st.upSince.IsZero() {
+			st.probeThrough = st.probeStarted
+		}
 		st.upSince, st.trialAt = time.Time{}, time.Time{}
 	}
 }
@@ -758,6 +837,9 @@ func (r *Runtime) NoteDial(member, dst string, err error) {
 	wasOK := r.serverHealthyLocked(member, now)
 	st := r.stateFor(member)
 	if err == nil {
+		if st.streak > 0 {
+			r.udpHealth.Add(1)
+		}
 		if !st.trialAt.IsZero() || st.streak >= 2 {
 			st.recoveredAt = now
 		}
@@ -784,7 +866,15 @@ func (r *Runtime) NoteDial(member, dst string, err error) {
 		}
 	}
 	n := st.streak
+	// Penalties all last the same time. Later failures can extend the
+	// earliest one; the expiry check will then pick up the new deadline.
+	if n >= ChainStreak && r.udpExpiry.Load() == nil {
+		r.udpExpiry.Store(&udpPenalty{st.lastErrAt.Add(PenaltyFor), r.now})
+	}
 	down := wasOK && !r.serverHealthyLocked(member, now)
+	if down || len(logs) > 0 {
+		r.udpHealth.Add(1)
+	}
 	r.mu.Unlock()
 	for _, g := range logs {
 		r.Log.Info("server group: member skipped after N failed connections", "group", g, "member", r.name(member), "n", n)
@@ -803,21 +893,57 @@ func (r *Runtime) unhealthy(member, why string) {
 	}
 }
 
-// NoteProbe records a probe result (never a cancelled one). It then
+// BeginProbe returns a callback to report this check's result. It returns
+// false if a newer check has already completed, the member reconnected or
+// the session or target changed. A canceled check need not call it.
+func (r *Runtime) BeginProbe(member string) func(time.Duration, error) bool {
+	return r.BeginProbeFor(member, "")
+}
+
+// BeginProbeFor also rejects a stale target before dialing. A worker
+// can wait for a free slot or a temporary endpoint after taking its
+// snapshot of the settings. A nil callback means skip the request.
+func (r *Runtime) BeginProbeFor(member, url string) func(time.Duration, error) bool {
+	r.mu.Lock()
+	if url != "" && r.probeURL != "" && url != r.probeURL {
+		r.mu.Unlock()
+		return nil
+	}
+	st := r.stateFor(member)
+	st.probeStarted++
+	n := st.probeStarted
+	r.mu.Unlock()
+	return func(rtt time.Duration, err error) bool {
+		return r.noteProbe(member, n, rtt, err)
+	}
+}
+
+// NoteProbe records an immediate result. For a check that spans I/O,
+// call BeginProbe before dialing instead.
+func (r *Runtime) NoteProbe(member string, rtt time.Duration, err error) {
+	r.BeginProbe(member)(rtt, err)
+}
+
+// noteProbe records a probe result (never a cancelled one). It then
 // re-evaluates the current member of the failover and latency groups
 // holding member: it may only move the current member (logged), never
 // claims a trial or steps round-robin, and a member waiting for its trial
 // counts as penalised.
-func (r *Runtime) NoteProbe(member string, rtt time.Duration, err error) {
+func (r *Runtime) noteProbe(member string, n uint64, rtt time.Duration, err error) bool {
 	var sws []*SwitchEvent
 	var downs []string
 	r.mu.Lock()
+	st := r.stateFor(member)
+	if n <= st.probeThrough {
+		r.mu.Unlock()
+		return false
+	}
+	st.probeThrough = n
 	now := r.now()
 	was := map[string]bool{}
 	for id := range r.mem {
 		was[id] = r.serverHealthyLocked(id, now)
 	}
-	st := r.stateFor(member)
 	st.probeAt, st.probed, st.forceProbe = now, true, false
 	if err == nil {
 		if st.probeFails >= ProbeFailLimit {
@@ -846,14 +972,12 @@ func (r *Runtime) NoteProbe(member string, rtt time.Duration, err error) {
 			}
 		}
 	}
+	r.udpHealth.Add(1)
 	// A passed probe can make another server's earlier failures count.
 	for id, ok := range was {
 		if ok && !r.serverHealthyLocked(id, now) {
 			downs = append(downs, id)
 		}
-	}
-	if _, known := was[member]; !known && err != nil && !r.serverHealthyLocked(member, now) {
-		downs = append(downs, member)
 	}
 	c := r.defs.Load()
 	for _, gid := range c.byMember[member] {
@@ -876,6 +1000,7 @@ func (r *Runtime) NoteProbe(member string, rtt time.Duration, err error) {
 	for _, id := range downs {
 		r.unhealthy(id, "probe")
 	}
+	return true
 }
 
 func bounded(s string, n int) string {
@@ -908,8 +1033,10 @@ func (r *Runtime) NoteRejected(group string) {
 // start on the previous session's backup member.
 func (r *Runtime) ResetSession() {
 	r.mu.Lock()
+	r.udpExpiry.Store(nil)
 	defer r.mu.Unlock()
 	for _, st := range r.mem {
+		st.probeThrough = st.probeStarted
 		st.upSince, st.recoveredAt, st.failSince, st.trialAt = time.Time{}, time.Time{}, time.Time{}, time.Time{}
 		st.streak, st.probeFails, st.lastErrDst, st.probed, st.penaltyLogged = 0, 0, "", false, false
 		st.fails = nil
@@ -928,7 +1055,9 @@ func (r *Runtime) ResetSession() {
 func (r *Runtime) DueProbes(members []string, every time.Duration) []string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if every > 0 {
+	// A standalone Prober supplies the interval here. Do not let an
+	// older targets snapshot overwrite the controller's configuration.
+	if r.probeURL == "" && every > 0 {
 		r.every = every
 	}
 	now := r.now()

@@ -818,6 +818,15 @@ func cloneMap[K comparable, V any](m map[K]V) map[K]V {
 	return out
 }
 
+// Publish the saved snapshot before notifying a view that can read it
+// while a subsequent background operation is holding zapretMu.
+func (c *Controller) applySavedZapretLocked() {
+	c.zapretApplyLocked()
+	pick, busy, _ := c.pickState()
+	c.zapretInfoLocked(pick, busy)
+	c.changed()
+}
+
 // SaveZapret saves the page and applies it.
 func (c *Controller) SaveZapret(in ZapretInput) error {
 	if !in.Enabled {
@@ -862,8 +871,7 @@ func (c *Controller) SaveZapret(in ZapretInput) error {
 	}
 	c.zapretCfg = next
 	c.Log.Info("zapret: settings saved", "on", next.Enabled, "targets", len(next.Targets), "sites", len(next.Sites))
-	c.zapretApplyLocked()
-	c.changed()
+	c.applySavedZapretLocked()
 	if next.Enabled && c.zapretPrep != "" {
 		return errors.New(c.zapretPrep)
 	}
@@ -1573,8 +1581,7 @@ func (c *Controller) ZapretViaVPN(in ZapretViaInput) error {
 	}
 	c.zapretCfg = next
 	c.Log.Info("zapret: target through the VPN", "target", in.Target, "byRules", via == zapret.ViaRules, "edited", in.EditRule != "")
-	c.zapretApplyLocked()
-	c.changed()
+	c.applySavedZapretLocked()
 	return nil
 }
 

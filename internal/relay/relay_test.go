@@ -21,8 +21,15 @@ import (
 )
 
 type socksTunnel struct {
-	c  *socks5.Client
-	up atomic.Bool
+	c          *socks5.Client
+	up         atomic.Bool
+	sent, recv atomic.Int64
+}
+
+func (t *socksTunnel) NoteRejected() {}
+func (t *socksTunnel) NoteTraffic(sent, recv int64) {
+	t.sent.Add(sent)
+	t.recv.Add(recv)
 }
 
 func (t *socksTunnel) Available() bool { return t.up.Load() }
@@ -187,6 +194,36 @@ func TestTunnelRoundTrip(t *testing.T) {
 	}
 	if f.relay.Tunneled.Load() != 1 {
 		t.Fatal("counter")
+	}
+}
+
+// A single long-lived stream may be the only evidence that the tunnel
+// is working. A second round trip also lets the first Write return.
+func TestTunnelReadsCountBeforeClose(t *testing.T) {
+	f := newFixture(t)
+	c := f.dial(t, true)
+	defer c.Close()
+	c.SetReadDeadline(time.Now().Add(3 * time.Second))
+	for range 2 {
+		if _, err := c.Write([]byte("ping")); err != nil {
+			t.Fatal(err)
+		}
+		var b [4]byte
+		if _, err := io.ReadFull(c, b[:]); err != nil || string(b[:]) != "ping" {
+			t.Fatalf("echo: %q %v", b, err)
+		}
+	}
+	if got := f.tunnel.recv.Load(); got < 4 {
+		t.Errorf("received %d bytes while open, want at least 4", got)
+	}
+	c.Close()
+	select {
+	case r := <-f.done:
+		if sent, recv := f.tunnel.sent.Load(), f.tunnel.recv.Load(); sent != 8 || recv != 8 || sent != r.Sent || recv != r.Recv {
+			t.Fatalf("counted %d/%d, result %+v", sent, recv, r)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("no relay result")
 	}
 }
 

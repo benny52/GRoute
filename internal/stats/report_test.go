@@ -230,3 +230,42 @@ func TestFoldExeRows(t *testing.T) {
 		}
 	}
 }
+
+// Statistics can contain paths from either platform (e.g. after restoring
+// history). A basename is folded only if its full path is unambiguous.
+func TestReportFoldPathsAcrossPlatforms(t *testing.T) {
+	const win = `c:\tools\helper.exe`
+	const mac = "/applications/helper.app/contents/macos/helper.exe"
+	for _, tc := range []struct {
+		name  string
+		paths []Row
+		want  map[string]int64
+	}{
+		{"mac only", []Row{{Key: mac, Name: "Helper", Counters: Counters{TU: 5}}}, map[string]int64{mac: 8}},
+		{"mixed platforms ambiguous", []Row{{Key: mac, Counters: Counters{TU: 5}}, {Key: win, Counters: Counters{TU: 7}}}, map[string]int64{mac: 5, win: 7, "helper.exe": 3}},
+		{"windows only", []Row{{Key: win, Counters: Counters{TU: 7}}}, map[string]int64{win: 10}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRig(t)
+			rows := append(tc.paths, Row{Key: "helper.exe", Counters: Counters{TU: 3}})
+			f := &File{V: 1, Day: dayOf(t0), Apps: rows}
+			for _, row := range rows {
+				f.Total.add(row.Counters)
+			}
+			b, err := f.marshal()
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.files.put("day-"+f.Day, b)
+			rep := r.report(t, "today")
+			if rep.Total.TU != f.Total.TU || len(rep.Apps) != len(tc.want) {
+				t.Fatalf("total %d, rows %+v; want total %d, rows %v", rep.Total.TU, rep.Apps, f.Total.TU, tc.want)
+			}
+			for _, row := range rep.Apps {
+				if n, ok := tc.want[row.Key]; !ok || row.TU != n {
+					t.Errorf("unexpected row %+v, want %v", row, tc.want)
+				}
+			}
+		})
+	}
+}

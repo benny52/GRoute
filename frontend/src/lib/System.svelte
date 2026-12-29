@@ -182,6 +182,7 @@
   const checkedUpdates = $derived(updates?.checked && !updates.checked.startsWith('0001'));
   const updateMode = $derived(prefs.updateCheck || (updates?.dev ? 'manual' : 'auto'));
 
+  const openedDNS = ui.scrollTo === 'dns';
   // dns: Home's «Настройки DNS» asks to be shown a card (ui.scrollTo).
   $effect(() => {
     const id = ui.scrollTo;
@@ -392,7 +393,7 @@
     </section>
   {/if}
 
-  {#if ui.expert}<DNSSettings />{/if}
+  {#if ui.expert || openedDNS}<DNSSettings />{/if}
 
   <!-- Both modes: templates, the rules step by step and the rule editor
        send here to change the database, and its update errors show here. -->
@@ -537,4 +538,7 @@
   .err { color: var(--block); }
   .opts { display: grid; grid-template-columns: max-content 1fr; gap: 8px 16px; align-items: center; margin: 12px 0 8px; }
   .diag { width: 100%; margin-top: 10px; font-size: 12px; }
+  @media (max-width: 800px) {
+    .opts2, .kv, .opts { grid-template-columns: minmax(0, 1fr); gap: 6px; }
+  }
 </style>
