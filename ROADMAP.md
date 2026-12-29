@@ -2,6 +2,8 @@
 
 [Стабильный выпуск GRoute 0.1.11 для Windows](https://github.com/benny52/GRoute/releases/tag/portable-0.1.11) · [Что изменилось](docs/release-notes/groute-portable-0.1.11.md) · [История версий](CHANGELOG.md).
 
+В [тестовой 0.1.12](docs/release-notes/groute-portable-0.1.12.md) исправлен [порядок цифровых эмодзи и флагов в трее](openspec/changes/render-tray-country-flags/tasks.md).
+
 В 0.1.11 исправлена [установка обновления из окна GRoute](openspec/changes/update-groute-stable/tasks.md) и добавлены [флаги в системном меню Windows](openspec/changes/render-tray-country-flags/tasks.md). Для 0.1.9 и 0.1.10 нужен [однократный переход из ZIP](docs/GUIDE.md#обновление-groute). Осталось проверить обновление установленной копии в Windows с подтверждением прав, перезапуском и восстановлением VPN.
 
 В [тестовой сборке 0.1.8](docs/release-notes/groute-portable-0.1.8.md) — [резервная копия перед повторной настройкой](openspec/changes/offer-backup-before-setup/tasks.md) и [подготовка баз выбранных правил при завершении мастера](openspec/changes/prepare-wizard-rule-databases/tasks.md).

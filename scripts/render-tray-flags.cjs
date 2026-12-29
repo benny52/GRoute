@@ -1,6 +1,8 @@
 // Re-render the tray bitmap atlas when the bundled Twemoji font changes.
 // For maintainers only. Needs Node, Playwright and a Chromium browser.
-//   node scripts/render-tray-flags.cjs [path-to-msedge-or-chrome]
+//   node scripts/render-tray-flags.cjs [path-to-msedge-or-chrome] [path-to-twemoji-assets/svg]
+// Pass the SVG directory from https://github.com/twitter/twemoji/tree/v14.0.2
+// to refresh the keycaps too (CC BY 4.0, see THIRD-PARTY-NOTICES.txt).
 const fs = require('node:fs');
 const path = require('node:path');
 const { chromium } = require('playwright');
@@ -12,6 +14,26 @@ async function main() {
   try {
     const page = await browser.newPage();
     await page.route('**/*', route => route.abort());
+    if (process.argv[3]) {
+      // Order matches trayKeycapBases in trayrulesets.go, then the separate 🔟 emoji.
+      const ids = [...'0123456789#*'].map(c => c.codePointAt(0).toString(16) + '-20e3');
+      ids.push('1f51f');
+      const icons = ids.map(id => fs.readFileSync(path.join(process.argv[3], id + '.svg'), 'base64'));
+      const sheet = await page.evaluate(async icons => {
+        const canvas = document.createElement('canvas');
+        canvas.width = 48 * icons.length;
+        canvas.height = 48;
+        const ctx = canvas.getContext('2d');
+        for (const [i, svg] of icons.entries()) {
+          const key = new Image();
+          key.src = 'data:image/svg+xml;base64,' + svg;
+          await key.decode();
+          ctx.drawImage(key, i * 48, 0, 48, 48);
+        }
+        return canvas.toDataURL('image/png').split(',')[1];
+      }, icons);
+      fs.writeFileSync(path.join(root, 'build/windows/tray-keycaps.png'), Buffer.from(sheet, 'base64'));
+    }
     const { image, flags } = await page.evaluate(async data => {
       const font = await new FontFace('TrayFlags', 'url(data:font/woff2;base64,' + data + ')').load();
       document.fonts.add(font);

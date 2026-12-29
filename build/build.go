@@ -23,3 +23,9 @@ var Icon []byte
 //
 //go:embed windows/tray-flags.png
 var TrayFlags []byte
+
+// TrayKeycaps holds the 12 keycap sequences and the keycap ten emoji
+// rendered by scripts/render-tray-flags.cjs (see THIRD-PARTY-NOTICES.txt).
+//
+//go:embed windows/tray-keycaps.png
+var TrayKeycaps []byte

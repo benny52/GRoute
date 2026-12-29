@@ -39,19 +39,46 @@ const trayTitleMax = 40
 
 func regionalIndicator(r rune) bool { return r >= 0x1f1e6 && r <= 0x1f1ff }
 
-// trayMenuText is a name as a menu shows it: cut to trayTitleMax runes,
-// then '&' doubled (a single one would underline the next letter).
+const trayKeycapBases = "0123456789#*"
+
+// trayEmojiLen returns the number of runes in one supported emoji sequence.
+// A bare digit (even followed by a variation selector) is ordinary text.
+func trayEmojiLen(r []rune) int {
+	if len(r) == 0 {
+		return 0
+	}
+	n := 1
+	flag := regionalIndicator(r[0])
+	if flag {
+		if len(r) < 2 || !regionalIndicator(r[1]) {
+			return 0
+		}
+		n = 2
+	}
+	if len(r) > n && r[n] == '\ufe0f' {
+		n++
+	}
+	if flag || r[0] == '🔟' {
+		return n
+	}
+	if len(r) > n && r[n] == '\u20e3' && strings.ContainsRune(trayKeycapBases, r[0]) {
+		return n + 1
+	}
+	return 0
+}
+
+// Keep complete flags and keycaps inside the title limit. Double '&' so
+// Windows doesn't interpret the next character as a keyboard shortcut.
 func trayMenuText(s string) string {
 	if utf8.RuneCountInString(s) > trayTitleMax {
 		r := []rune(s)
-		end := trayTitleMax
-		// Avoid leaving half of a flag at the end of a long title.
-		if regionalIndicator(r[end]) {
-			start := end
-			for start > 0 && regionalIndicator(r[start-1]) {
-				start--
+		end := 0
+		for end < trayTitleMax {
+			next := end + max(1, trayEmojiLen(r[end:]))
+			if next > trayTitleMax {
+				break
 			}
-			end -= (end - start) % 2
+			end = next
 		}
 		s = string(r[:end]) + "…"
 	}

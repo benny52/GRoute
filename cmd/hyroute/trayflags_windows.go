@@ -14,7 +14,7 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// Win32 menus have no WebView font fallback for regional indicators. Supply
+// Win32 menus have no WebView font fallback for flags and keycaps. Supply
 // the same Twemoji glyphs as a native bitmap, leaving text, arrows,
 // disabled items and keyboard navigation to Windows.
 const (
@@ -27,41 +27,48 @@ const (
 	miBitmap   = 0x80
 )
 
-var flagSheet = sync.OnceValue(func() image.Image {
-	img, err := png.Decode(bytes.NewReader(buildfiles.TrayFlags))
-	if err != nil || img.Bounds() != image.Rect(0, 0, 26*flagWidth, 26*flagHeight) {
-		return nil
-	}
-	return img
-})
+func traySheet(data []byte, width, height int) func() image.Image {
+	return sync.OnceValue(func() image.Image {
+		img, err := png.Decode(bytes.NewReader(data))
+		if err != nil || img.Bounds() != image.Rect(0, 0, width, height) {
+			return nil
+		}
+		return img
+	})
+}
 
-// Only consume complete pairs with a real glyph. Country codes written as
-// plain letters (e.g. "RUDE") are ordinary user text.
-func trayFlagLabel(title string) (string, string) {
+var (
+	flagSheet   = traySheet(buildfiles.TrayFlags, 26*flagWidth, 26*flagHeight)
+	keycapSheet = traySheet(buildfiles.TrayKeycaps, (len(trayKeycapBases)+1)*flagWidth, flagWidth)
+)
+
+// A native menu item has just one bitmap. Assemble both kinds of emoji
+// in source order. The tokens are two-letter country codes or keycap bases.
+func trayEmojiLabel(title string) (string, []string) {
 	r := []rune(title)
 	text := r[:0]
-	var flags strings.Builder
+	var icons []string
 	space := false
 	for i := 0; i < len(r); i++ {
-		if i+1 < len(r) && regionalIndicator(r[i]) && regionalIndicator(r[i+1]) {
-			a, b := r[i]-0x1f1e6, r[i+1]-0x1f1e6
-			sheet := flagSheet()
-			if sheet == nil {
-				return title, ""
-			}
-			_, _, _, alpha := sheet.At(int(b)*flagWidth+flagWidth/2, int(a)*flagHeight+flagHeight/2).RGBA()
-			if alpha != 0 {
-				flags.WriteByte(byte(a) + 'A')
-				flags.WriteByte(byte(b) + 'A')
-				i++
-				if i+1 < len(r) && r[i+1] == '\ufe0f' {
-					i++
+		if n := trayEmojiLen(r[i:]); n > 0 {
+			code := string(r[i])
+			if regionalIndicator(r[i]) {
+				a, b := r[i]-0x1f1e6, r[i+1]-0x1f1e6
+				sheet := flagSheet()
+				if sheet == nil {
+					return title, nil
 				}
-				space = true
-				continue
+				_, _, _, alpha := sheet.At(int(b)*flagWidth+flagWidth/2, int(a)*flagHeight+flagHeight/2).RGBA()
+				if alpha == 0 {
+					text = append(text, r[i:i+n]...)
+					i += n - 1
+					continue
+				}
+				code = string([]byte{byte(a) + 'A', byte(b) + 'A'})
 			}
-			text = append(text, r[i], r[i+1])
-			i++
+			icons = append(icons, code)
+			i += n - 1
+			space = true
 			continue
 		}
 		if space && len(text) > 0 {
@@ -73,10 +80,10 @@ func trayFlagLabel(title string) (string, string) {
 		space = false
 		text = append(text, r[i])
 	}
-	if flags.Len() == 0 {
-		return title, ""
+	if len(icons) == 0 {
+		return title, nil
 	}
-	return strings.TrimSpace(string(text)), flags.String()
+	return strings.TrimSpace(string(text)), icons
 }
 
 var (
@@ -90,13 +97,19 @@ var (
 )
 
 // Top-down, 32-bit premultiplied BGRA, as required by a themed Win32 menu.
-// Sample each flag separately so adjacent countries cannot bleed together.
-func trayFlagBitmap(flags string, size int) uintptr {
-	size = min(48, max(16, size))
-	gap := max(2, size/6)
-	w, h := (size+gap)*(len(flags)/2)-gap, size*3/4
-	if w <= 0 || len(flags)%2 != 0 || len(flags) > 2*(trayTitleMax+1) {
+// Keep flags at 4:3 and keycaps square, centered along the same line.
+func trayEmojiBitmap(icons []string, size int) uintptr {
+	if len(icons) == 0 || len(icons) > trayTitleMax+1 {
 		return 0
+	}
+	size = min(flagWidth, max(16, size))
+	gap := max(2, size/6)
+	w, h := (size+gap)*len(icons)-gap, size*flagHeight/flagWidth
+	for _, code := range icons {
+		if len(code) != 2 {
+			h = size
+			break
+		}
 	}
 	type bitmapHeader struct {
 		size          uint32
@@ -117,13 +130,30 @@ func trayFlagBitmap(flags string, size int) uintptr {
 	}
 	dst := unsafe.Slice(pixels, w*h)
 	clear(dst)
-	src := flagSheet()
-	for i := 0; i < len(flags); i += 2 {
-		left, top := int(flags[i+1]-'A')*flagWidth, int(flags[i]-'A')*flagHeight
-		for y := 0; y < h; y++ {
+	for i, code := range icons {
+		var src image.Image
+		var left, top, tileHeight int
+		if len(code) == 2 {
+			src = flagSheet()
+			left, top, tileHeight = int(code[1]-'A')*flagWidth, int(code[0]-'A')*flagHeight, flagHeight
+		} else {
+			src = keycapSheet()
+			col := strings.Index(trayKeycapBases, code)
+			if code == "🔟" {
+				col = len(trayKeycapBases)
+			}
+			left, tileHeight = col*flagWidth, flagWidth
+		}
+		if src == nil || left < 0 {
+			trayDeleteBitmap.Call(bmp)
+			return 0
+		}
+		height := size * tileHeight / flagWidth
+		offset := (h - height) / 2
+		for y := 0; y < height; y++ {
 			for x := 0; x < size; x++ {
 				var r, g, b, a, n uint32
-				for sy := y * flagHeight / h; sy < (y+1)*flagHeight/h; sy++ {
+				for sy := y * tileHeight / height; sy < (y+1)*tileHeight/height; sy++ {
 					for sx := x * flagWidth / size; sx < (x+1)*flagWidth/size; sx++ {
 						red, green, blue, alpha := src.At(left+sx, top+sy).RGBA()
 						r += red
@@ -134,7 +164,7 @@ func trayFlagBitmap(flags string, size int) uintptr {
 					}
 				}
 				n *= 257
-				dst[y*w+(i/2)*(size+gap)+x] = (a/n)<<24 | (r/n)<<16 | (g/n)<<8 | (b / n)
+				dst[(offset+y)*w+i*(size+gap)+x] = (a/n)<<24 | (r/n)<<16 | (g/n)<<8 | (b / n)
 			}
 		}
 	}
@@ -196,8 +226,8 @@ func (p trayFlagPopups) open(menu uintptr, size int) {
 		if item.bitmap != 0 || label == "" {
 			continue
 		}
-		plain, flags := trayFlagLabel(label)
-		if flags == "" {
+		plain, icons := trayEmojiLabel(label)
+		if len(icons) == 0 {
 			continue
 		}
 		// With a bitmap Windows can indicate selection only by shading
@@ -209,7 +239,7 @@ func (p trayFlagPopups) open(menu uintptr, size int) {
 		if item.state&mfChecked != 0 {
 			plain += "✓"
 		}
-		bitmap := trayFlagBitmap(flags, size)
+		bitmap := trayEmojiBitmap(icons, size)
 		if bitmap == 0 {
 			continue
 		}

@@ -10,9 +10,16 @@ import (
 )
 
 func TestTrayFlagLabel(t *testing.T) {
-	for _, c := range []struct{ label, text, flags string }{
-		{"1️⃣🇷🇺🇩🇪[VLESS | TLS]", "1️⃣ [VLESS | TLS]", "RUDE"},
-		{"Сервер: 6️⃣🇷🇺🇸🇪[XHTTP]", "Сервер: 6️⃣ [XHTTP]", "RUSE"},
+	for _, c := range []struct{ label, text, order string }{
+		{"1️⃣🇷🇺🇩🇪[VLESS | TLS]", "[VLESS | TLS]", "1 RU DE"},
+		{"Сервер: 6️⃣🇷🇺🇸🇪[XHTTP]", "Сервер: [XHTTP]", "6 RU SE"},
+		{"1⃣2️⃣🇩🇪 Узел", "Узел", "1 2 DE"},
+		{"🔟🇫🇷 Резерв", "Резерв", "🔟 FR"},
+		{"🇨🇦0️⃣🇺🇸 test", "test", "CA 0 US"},
+		{"2️⃣ [сервер 42] :443", "[сервер 42] :443", "2"},
+		{"#️⃣*️⃣", "", "# *"},
+		{"Порт 443 · 8\ufe0f", "Порт 443 · 8\ufe0f", ""},
+		{"0️⃣1️⃣2️⃣3️⃣4️⃣5️⃣6️⃣7️⃣8️⃣9️⃣🔟", "", "0 1 2 3 4 5 6 7 8 9 🔟"},
 		{"🇯🇵️ Tokyo && Osaka", "Tokyo && Osaka", "JP"},
 		{"Группа «🇫🇷Париж»", "Группа «Париж»", "FR"},
 		{"DE RUDE && 123", "DE RUDE && 123", ""},
@@ -20,14 +27,25 @@ func TestTrayFlagLabel(t *testing.T) {
 		{"🇩", "🇩", ""},
 		{"обычное имя", "обычное имя", ""},
 	} {
-		text, flags := trayFlagLabel(c.label)
-		if text != c.text || flags != c.flags {
-			t.Errorf("%q => %q, %q, want %q, %q", c.label, text, flags, c.text, c.flags)
+		text, icons := trayEmojiLabel(c.label)
+		order := strings.Join(icons, " ")
+		if text != c.text || order != c.order {
+			t.Errorf("%q => %q, %q, want %q, %q", c.label, text, order, c.text, c.order)
 		}
 	}
 	prefix := strings.Repeat("x", trayTitleMax-1)
-	if got := trayMenuText(prefix + "🇷🇺"); got != prefix+"…" {
-		t.Errorf("split flag at title boundary: %q", got)
+	for _, end := range []string{"🇷🇺", "1️⃣", "1⃣", "🔟️"} {
+		if got := trayMenuText(prefix + end); got != prefix+"…" {
+			t.Errorf("split %q at title boundary: %q", end, got)
+		}
+	}
+	fit := strings.Repeat("x", trayTitleMax-3) + "7️⃣"
+	if got := trayMenuText(fit + "abc"); got != fit+"…" {
+		t.Errorf("dropped complete keycap: %q", got)
+	}
+	short := strings.Repeat("x", trayTitleMax-2)
+	if got := trayMenuText(short + "2️⃣🇫🇷"); got != short+"…" {
+		t.Errorf("split keycap before combining mark: %q", got)
 	}
 }
 
@@ -71,7 +89,7 @@ func TestTrayFlagPopup(t *testing.T) {
 		one, text := trayMenuEntry(menu, 0)
 		two, second := trayMenuEntry(menu, 1)
 		other, third := trayMenuEntry(menu, 2)
-		if one.id != 41 || one.state&8 == 0 || width(one.bitmap) != 34 || text != "1️⃣ [VLESS | TLS]\t✓" ||
+		if one.id != 41 || one.state&8 == 0 || width(one.bitmap) != 52 || text != "[VLESS | TLS]\t✓" ||
 			two.id != 42 || two.state&3 == 0 || width(two.bitmap) != 16 || second != "Резерв\t" ||
 			other.id != 43 || other.bitmap != 0 || third != "RUDE" {
 			t.Fatalf("menu changed IDs, state, or labels: %q %+v, %q %+v, %q %+v", text, one, second, two, third, other)
@@ -130,7 +148,7 @@ func TestTrayFlagWindowMessages(t *testing.T) {
 	send.Call(hwnd, 0x117, sub, 0)
 	item, label := trayMenuEntry(root, 0)
 	entry, name := trayMenuEntry(sub, 0)
-	if item.bitmap == 0 || label != "Сервер: 6️⃣ [XHTTP]\t" || entry.bitmap == 0 || name != "Резерв\t" {
+	if item.bitmap == 0 || label != "Сервер: [XHTTP]\t" || entry.bitmap == 0 || name != "Резерв\t" {
 		t.Fatalf("menu during WM_INITMENUPOPUP: %q %+v, %q %+v", label, item, name, entry)
 	}
 	// A subscription update reuses the visible slot. Keep the new title.
