@@ -484,6 +484,7 @@ func main() {
 	go ctl.RunUpdateChecks(schedCtx)
 	go gui.syncKillSwitchCheck()
 	go ctl.RunStats(schedCtx) // stats
+	go ctl.RunHomeTraffic(schedCtx)
 
 	// What connects at start follows the launch reason: an update, a
 	// rollback or a move restores the state before it (--reconnect: it was

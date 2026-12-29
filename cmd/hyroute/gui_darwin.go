@@ -307,6 +307,16 @@ func (g *GUI) ResumeAppUpdate() string               { return "" }
 func (g *GUI) CanRestoreUpdateVPN() bool             { return false }
 func (g *GUI) RestoreUpdateVPN() error               { return errMac }
 func (g *GUI) RestartForDPI() error                  { return errMac }
+
+// The live traffic sampler and server diagnostics are Windows-only.
+func (g *GUI) HomeTraffic(int64) []app.TrafficPoint     { return nil }
+func (g *GUI) StartSpeedTest(string, string) error      { return errMac }
+func (g *GUI) StopSpeedTest() error                     { return errMac }
+func (g *GUI) SpeedTestState() app.SpeedTestState       { return app.SpeedTestState{} }
+func (g *GUI) StartServiceChecks(string, string) error  { return errMac }
+func (g *GUI) StopServiceChecks() error                 { return errMac }
+func (g *GUI) ServiceCheckState() app.ServiceCheckState { return app.ServiceCheckState{} }
+
 func (g *GUI) OpenServerPanel() error {
 	return errors.New("панель серверов (hyroute-server) запускается на Windows или Linux")
 }

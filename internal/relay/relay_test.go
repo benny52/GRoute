@@ -216,6 +216,9 @@ func TestTunnelReadsCountBeforeClose(t *testing.T) {
 	if got := f.tunnel.recv.Load(); got < 4 {
 		t.Errorf("received %d bytes while open, want at least 4", got)
 	}
+	if got := f.tunnel.sent.Load(); got != 8 {
+		t.Errorf("sent %d bytes while open, want 8", got)
+	}
 	c.Close()
 	select {
 	case r := <-f.done:
@@ -453,7 +456,9 @@ func TestDirectDialsFromAppAddress(t *testing.T) {
 		f.appAddr = netip.MustParseAddr(a)
 		f.mu.Unlock()
 	}
-	req := []byte("GET / HTTP/1.1\r\nHost: plain.example.org\r\n\r\n")
+	// This fixture echoes raw bytes. Use the synthetic TLS header here;
+	// HTTP forwarding is checked against an actual response in sniff_test.
+	req := clientHello(t, "plain.example.org")
 	dst := ln.Addr().(*net.TCPAddr).AddrPort()
 
 	setApp("127.0.0.2")

@@ -45,8 +45,7 @@ func pruneClientUpdates(components, current string, elevated bool) {
 	}
 	for _, entry := range entries {
 		name := entry.Name()
-		v, err := release.Parse(name)
-		if !entry.IsDir() || err != nil || fmt.Sprintf("%d.%d.%d", v.Major, v.Minor, v.Patch) != name || release.Compare(name, current) > 0 {
+		if !entry.IsDir() || update.GRouteBranch(name) == "" || release.Compare(name, current) > 0 {
 			continue
 		}
 		manifest := filepath.Join(name, "files", update.ManifestName)
@@ -56,7 +55,7 @@ func pruneClientUpdates(components, current string, elevated bool) {
 		}
 		b, err := root.ReadFile(manifest)
 		var m update.Manifest
-		if err == nil && json.Unmarshal(b, &m) == nil && release.Compare(m.Version, name) == 0 &&
+		if err == nil && json.Unmarshal(b, &m) == nil && strings.TrimPrefix(m.Version, "v") == name &&
 			m.Files["GRoute.exe"] != "" && m.Files["groute-updater.exe"] != "" {
 			members, err := fs.ReadDir(root.FS(), name)
 			managed := err == nil

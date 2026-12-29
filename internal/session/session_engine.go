@@ -307,6 +307,10 @@ func (s *Session) Stats() Stats {
 		NATEntries:  e.NAT.Len(),
 		RelayPort:   int(r.Port()),
 		Driver:      e.DriverVersion(),
+		// Live chart
+		DirectSent:     e.DirectTraffic.Sent.Load(),
+		DirectRecv:     e.DirectTraffic.Recv.Load(),
+		DirectMeasured: e.DirectTraffic.Measured.Load() && !e.Failed(),
 		// bigudp
 		FragReassembled: e.FragReassembled.Load(),
 		FragIncomplete:  e.FragIncomplete.Load(),

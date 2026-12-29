@@ -40,9 +40,10 @@ const (
 // statLive is what the sampler needs from the current session; published
 // atomically so that the sampler and EndSession never take c.mu.
 type statLive struct {
-	sess Session // Tunnels() for drop detection
-	reg  *flows.Registry
-	src  *stats.Source
+	traffic trafficHistory
+	sess    Session // Tunnels() for drop detection
+	reg     *flows.Registry
+	src     *stats.Source
 }
 
 type statsState struct {

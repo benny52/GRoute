@@ -4,8 +4,9 @@
   import { ui, hide } from '../state.svelte';
   import Icon from './Icon.svelte';
 
-  let { updates, onupdates, installHysteria, hysteriaInstalling, needsAdmin, online }: {
+  let { updates, onupdates, installHysteria, hysteriaInstalling, needsAdmin, online, savingPrefs }: {
     updates: Updates;
+    savingPrefs: boolean;
     onupdates: () => Promise<void>;
     installHysteria: () => Promise<void>;
     hysteriaInstalling: boolean;
@@ -104,7 +105,7 @@
 
 <div class="cores" bind:this={section}>
   <div class="toolbar">
-    <button class="primary" disabled={working} onclick={check}>
+    <button class="primary" disabled={working || savingPrefs} onclick={check}>
       <Icon name="download" size={15} />{checking || updates.checking ? 'Проверка…' : 'Проверить обновления'}
     </button>
     {#if checked}<span class="muted">Проверено {fmtDateTime(updates.checked)}</span>{/if}

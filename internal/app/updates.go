@@ -38,6 +38,8 @@ type Updater struct {
 	Client           *release.Client
 
 	mu                                     sync.Mutex
+	channelRev                             uint64 // invalidates in-flight client checks and downloads
+	cancelDownload                         context.CancelFunc
 	state                                  UpdatesState
 	hysteria                               CoreState // projected onto the legacy Core* fields for the UI
 	engineMu                               sync.Mutex
@@ -152,6 +154,7 @@ func (c *Controller) CheckUpdates() UpdatesState {
 		return c.Updates()
 	}
 	u.state.Checking = true
+	rev := u.channelRev
 	u.mu.Unlock()
 	c.changed()
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
@@ -196,6 +199,10 @@ func (c *Controller) CheckUpdates() UpdatesState {
 		}
 		a, ok, err := update.Check(ctx, u.Client, u.Repo, c.Version, c.channel())
 		u.set(func(s *UpdatesState) {
+			if rev != u.channelRev {
+				ok = false
+				return
+			}
 			s.AppError = ""
 			if err != nil {
 				s.AppError = err.Error()
@@ -204,14 +211,14 @@ func (c *Controller) CheckUpdates() UpdatesState {
 			// it if the offer changed meanwhile): no second one starts.
 			busy := s.AppStage == "downloading"
 			if ok {
-				if (s.App == nil || s.App.Version != a.Version) && !busy {
-					s.AppStage, s.AppProgress = "", 0
+				if !s.App.SamePackage(&a) && !busy {
+					s.AppStage, s.AppProgress, s.staging = "", 0, ""
 				}
 				s.App = &a
 			} else if err == nil {
 				s.App = nil
 				if !busy {
-					s.AppStage = ""
+					s.AppStage, s.AppProgress, s.staging = "", 0, ""
 				}
 			}
 		})
@@ -220,16 +227,40 @@ func (c *Controller) CheckUpdates() UpdatesState {
 		}
 	}()
 	wg.Wait()
-	u.set(func(s *UpdatesState) { s.Checking, s.Checked = false, time.Now() })
+	u.set(func(s *UpdatesState) {
+		s.Checking = false
+		if rev == u.channelRev {
+			s.Checked = time.Now()
+		}
+	})
 	c.changed()
 	return c.Updates()
 }
 
 func (c *Controller) channel() string {
-	if ch := c.Prefs().UpdateChannel; ch != "" {
-		return ch
+	if c.Prefs().UpdateChannel == "beta" {
+		return "beta"
 	}
 	return "stable"
+}
+
+// Called with c.mu held, including when restoring preferences from a backup.
+// Invalidate the offer before a different channel can be observed. Keep the
+// download lock until the worker has finished with the staging directory.
+func (c *Controller) replacePrefsLocked(p store.Prefs) {
+	if u := c.Updater; u != nil && (p.UpdateChannel == "beta") != (c.prefs.UpdateChannel == "beta") {
+		u.set(func(s *UpdatesState) {
+			u.channelRev++
+			if u.cancelDownload != nil {
+				u.cancelDownload()
+			}
+			s.App, s.AppError, s.staging, s.Checked = nil, "", "", time.Time{}
+			if s.AppStage != "downloading" {
+				s.AppStage, s.AppProgress = "", 0
+			}
+		})
+	}
+	c.prefs = p
 }
 
 // refreshKillSwitchApps: the block lets HyRoute's programs through, and a
@@ -274,6 +305,10 @@ func (c *Controller) DownloadAppVersion(version string) error {
 		return errors.New("нет доступного обновления")
 	}
 	u.state.AppStage, u.state.AppProgress, u.state.AppError = "downloading", 0, ""
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	u.cancelDownload = cancel
+	rev := u.channelRev
 	u.mu.Unlock()
 	c.changed()
 	prepare := core.ProtectDir
@@ -281,18 +316,30 @@ func (c *Controller) DownloadAppVersion(version string) error {
 		prepare = func(path string) error { return os.MkdirAll(path, 0o700) }
 	}
 	if err := prepare(u.Dir); err != nil {
-		u.set(func(s *UpdatesState) { s.AppStage, s.AppError = "", err.Error() })
+		u.set(func(s *UpdatesState) {
+			u.cancelDownload = nil
+			s.AppStage = ""
+			if rev == u.channelRev {
+				s.AppError = err.Error()
+			}
+		})
 		c.changed()
 		return err
 	}
 	// No overall limit, as for the core (InstallCore).
-	dir, err := update.Stage(context.Background(), u.Client, *a, u.Dir, func(done, total int64) {
+	dir, err := update.Stage(ctx, u.Client, *a, u.Dir, func(done, total int64) {
 		if total > 0 {
 			u.set(func(s *UpdatesState) { s.AppProgress = float64(done) / float64(total) })
 		}
 	})
 	u.set(func(s *UpdatesState) {
-		if err == nil && (s.App == nil || s.App.Version != a.Version) {
+		u.cancelDownload = nil
+		if rev != u.channelRev {
+			err = errors.New("канал обновлений изменился. Проверьте обновления заново")
+			s.AppStage, s.AppProgress = "", 0
+			return
+		}
+		if err == nil && !s.App.SamePackage(a) {
 			// A check meanwhile found another version (or none): this
 			// package is not what the UI offers.
 			err = fmt.Errorf("пока шла загрузка %s, предложение обновления изменилось: повторите", a.Version)
@@ -328,11 +375,30 @@ func (c *Controller) ReadyUpdate() (dir, version string, err error) {
 		u.state.AppStage = ""
 		return "", "", fmt.Errorf("скачанное обновление повреждено: %w", err)
 	}
-	if release.Compare(m.Version, u.state.App.Version) != 0 {
+	if !u.state.App.MatchesManifest(m.Version) {
 		u.state.AppStage = ""
 		return "", "", fmt.Errorf("скачана версия %s, а предлагается %s: скачайте заново", m.Version, u.state.App.Version)
 	}
 	return u.state.staging, u.state.App.Version, nil
+}
+
+// LaunchReadyUpdate is the final handoff, after any potentially long UAC
+// and file checks. Wait for in-flight preference/restore writes before
+// validating the offer again. launch must only start the helper.
+func (c *Controller) LaunchReadyUpdate(dir, version string, launch func() error) error {
+	u := c.Updater
+	if u == nil || u.CoresOnly {
+		return errors.New("обновление недоступно")
+	}
+	c.prefsMu.Lock()
+	defer c.prefsMu.Unlock()
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	s := &u.state
+	if s.AppStage != "ready" || s.App == nil || s.staging != dir || s.App.Version != version {
+		return errors.New("предлагаемая версия изменилась. Проверьте обновления снова")
+	}
+	return launch()
 }
 
 // SkipAppVersion is "Позже": no startup prompt for this version.

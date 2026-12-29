@@ -48,6 +48,7 @@ type Config struct {
 //	H2 DNS sniff               -> Core.HandleDNS
 //	H3 SOCKET sniff            -> Core.HandleSocketEvent
 //	H4 FLOW sniff              -> Core.HandleFlowEvent
+//	H5 inbound payload sniff   -> Core.observeDirectInbound (optional)
 type Engine struct {
 	*Core
 	cfg Config
@@ -70,7 +71,7 @@ type Engine struct {
 	// destinations (FilterOptions.DNS); guarded by mainMu.
 	dnsCapture bool
 
-	sniffs []*divert.Handle // H2..H4
+	sniffs []*divert.Handle // H2..H5
 
 	loopMu sync.Mutex
 	loops  map[*loopState]struct{} // running packet loops, for the watchdog
@@ -249,6 +250,7 @@ func New(cfg Config) *Engine {
 	e.Core.IPv4Route = (&ipv4Route{}).Has
 	if e.tun != nil {
 		e.Core.directUDP = e.sendTunUDP
+		e.tun.fwd.traffic = e.Core.directUDPCounter
 		e.Core.IPv4Route = func() bool {
 			_, err := e.tun.network.outbound(netip.AddrFrom4([4]byte{1, 1, 1, 1}))
 			return err == nil
@@ -307,6 +309,7 @@ func (e *Engine) fail() {
 	if !e.failed.CompareAndSwap(false, true) {
 		return
 	}
+	e.DirectTraffic.Measured.Store(false)
 	e.resetReflected()
 	if e.cfg.OnFail != nil {
 		e.cfg.OnFail()
@@ -481,6 +484,23 @@ func (e *Engine) Start() error {
 	e.sniffs = append(e.sniffs, dns)
 	e.wg.Add(1)
 	go e.dnsLoop(dns)
+
+	// Higher than both main priorities, so our own reflected/injected
+	// traffic never comes back here. SNIFF cannot delay or drop a packet
+	// if the UI observer is unavailable, slow or has stopped.
+	const incoming = "inbound and !loopback and !impostor and (tcp.PayloadLength > 0 or udp)"
+	if h, err := divert.Open(incoming, divert.LayerNetwork, PrioDirect, divert.FlagSniff|divert.FlagRecvOnly); err != nil {
+		e.log.Warn("direct traffic observation unavailable", "err", err)
+	} else {
+		e.sniffs = append(e.sniffs, h)
+		e.DirectTraffic.Measured.Store(true)
+		e.wg.Add(1)
+		go func() {
+			defer e.wg.Done()
+			defer h.Close() // stop copying immediately if only this reader fails
+			e.directLoop(h.RecvEx)
+		}()
+	}
 
 	e.mainMu.Lock()
 	err = e.reopenMain(e.serverIPs)
@@ -795,6 +815,33 @@ func (e *Engine) dnsLoop(h *divert.Handle) {
 			return
 		}
 		e.HandleDNS(buf[:n], addr.Outbound())
+	}
+}
+
+// directLoop shares the sniff handles' shutdown path. Errors stop only
+// measurement. There is deliberately no watchdog or injection here.
+func (e *Engine) directLoop(recv func([]byte, []divert.Address) (int, int, error)) {
+	defer func() {
+		e.DirectTraffic.Measured.Store(false)
+		if recover() != nil {
+			e.log.Warn("direct traffic observation stopped unexpectedly")
+		}
+	}()
+	buf := make([]byte, 2*maxPacket)
+	addrs := make([]divert.Address, batchSize)
+	for e.running.Load() && !e.failed.Load() {
+		n, na, err := recv(buf, addrs)
+		if err != nil {
+			if e.running.Load() && !e.failed.Load() {
+				e.log.Warn("direct traffic observation stopped", "err", err)
+			}
+			return
+		}
+		for i, raw := range divert.SplitBatch(buf[:n]) {
+			if i < na && !addrs[i].Outbound() && !addrs[i].Loopback() && !addrs[i].Impostor() {
+				e.observeDirectInbound(raw)
+			}
+		}
 	}
 }
 

@@ -162,6 +162,9 @@ func (c *Controller) savePrefs(p store.Prefs) error {
 	if p.UpdateCheck != "" && p.UpdateCheck != "auto" && p.UpdateCheck != "manual" {
 		return fmt.Errorf("неизвестный режим проверки обновлений %q", p.UpdateCheck)
 	}
+	if p.UpdateChannel != "" && p.UpdateChannel != "stable" && p.UpdateChannel != "beta" {
+		return fmt.Errorf("неизвестный канал обновлений %q", p.UpdateChannel)
+	}
 	c.mu.Lock()
 	broken := c.prefsBroken
 	c.mu.Unlock()
@@ -172,7 +175,7 @@ func (c *Controller) savePrefs(p store.Prefs) error {
 		return err
 	}
 	c.mu.Lock()
-	c.prefs = p
+	c.replacePrefsLocked(p)
 	c.mu.Unlock()
 	c.applyLogPrefs()
 	c.changed()

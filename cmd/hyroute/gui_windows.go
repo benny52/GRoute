@@ -37,9 +37,11 @@ type GUI struct {
 	// actually run (administrators-only folder).
 	runtimeDir string
 	// life ends when HyRoute exits (long calls of the page stop).
-	life  context.Context
-	win   *winHost
-	panel *winHost // the panel by the tray icon (panel_windows.go)
+	life     context.Context
+	speed    app.SpeedTest
+	services app.ServiceChecks
+	win      *winHost
+	panel    *winHost // the panel by the tray icon (panel_windows.go)
 
 	dispatchOnce sync.Once
 	dispatchFn   uirpc.Handler
@@ -69,6 +71,8 @@ type GUI struct {
 // Disconnect: with the kill switch on the internet stays closed until
 // HyRoute connects again or the user opens it.
 func (g *GUI) shutdown() {
+	g.services.Stop()
+	g.StopSpeedTest()
 	g.panel.close()
 	g.win.close()
 	g.ctl.StopNetModes() // netmodes: no network rule acts during the exit
@@ -86,6 +90,8 @@ func (g *GUI) reconnectAfterUpdate() {
 	g.connUp.Store(true)
 	g.signalHealthy()
 }
+
+func (g *GUI) HomeTraffic(after int64) []app.TrafficPoint { return g.ctl.HomeTraffic(after) }
 
 func (g *GUI) SetWindowsTUN(enabled bool) error {
 	if enabled && canRestartAsAdmin() {
@@ -340,7 +346,9 @@ func (g *GUI) applyAppUpdate() error {
 			args = append(args, "--reconnect")
 		}
 	}
-	if err := startUpdateHelper(helper, args, limited); err != nil {
+	if err := g.ctl.LaunchReadyUpdate(dir, ver, func() error {
+		return startUpdateHelper(helper, args, limited)
+	}); err != nil {
 		undo()
 		g.ctl.ResumeNetModes()
 		return fmt.Errorf("программа обновления не запустилась: %w", err)

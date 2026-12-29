@@ -61,11 +61,27 @@ type Available struct {
 	sums      []string
 }
 
+// SamePackage identifies a verified artifact even when two tags publish
+// the same version. verifiedOffer requires all advertised hashes to agree.
+func (a *Available) SamePackage(other *Available) bool {
+	return a != nil && other != nil && a.Version == other.Version &&
+		len(a.sums) != 0 && len(other.sums) != 0 && strings.EqualFold(a.sums[0], other.sums[0])
+}
+
+// A semver sort order is not a package identity. In GRoute the manifest
+// may add a single v prefix but must otherwise match the exact release.
+func (a Available) MatchesManifest(version string) bool {
+	if Platform == PlatformGRoute {
+		return GRouteBranch(a.Version) != "" && strings.TrimPrefix(version, "v") == a.Version
+	}
+	return release.Compare(version, a.Version) == 0
+}
+
 // Check looks for a release newer than current. channel "beta" also
 // accepts prereleases.
 func Check(ctx context.Context, c *release.Client, repo, current, channel string) (Available, bool, error) {
 	if repo == GRouteRepo {
-		return checkGRoute(ctx, c, current)
+		return checkGRoute(ctx, c, current, channel == "beta")
 	}
 	list, err := c.Releases(ctx, repo)
 	if err != nil {
@@ -128,7 +144,7 @@ func Stage(ctx context.Context, c *release.Client, a Available, root string, pro
 		os.RemoveAll(dir)
 		return "", err
 	}
-	if release.Compare(m.Version, a.Version) != 0 {
+	if !a.MatchesManifest(m.Version) {
 		os.RemoveAll(dir)
 		return "", fmt.Errorf("пакет версии %s вместо %s", m.Version, a.Version)
 	}

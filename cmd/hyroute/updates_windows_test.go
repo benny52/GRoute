@@ -54,6 +54,35 @@ func TestPruneClientUpdates(t *testing.T) {
 	}
 }
 
+func TestBetaPruneMatchesOnlyConfirmedStage(t *testing.T) {
+	root := t.TempDir()
+	path := func(v string) string { return filepath.Join(root, "updates", v) }
+	for dir, version := range map[string]string{
+		"0.1.13-beta.1":  "v0.1.13-beta.01", // not the canonical version of this stage
+		"0.1.13-beta.2":  "v0.1.13-beta.2",
+		"0.1.13-beta.10": "v0.1.13-beta.10",
+		"0.1.13":         "v0.1.13",
+	} {
+		files := filepath.Join(path(dir), "files")
+		if err := os.MkdirAll(files, 0700); err != nil {
+			t.Fatal(err)
+		}
+		manifest := fmt.Sprintf(`{"version":%q,"files":{"GRoute.exe":"hash","groute-updater.exe":"hash"}}`, version)
+		if err := os.WriteFile(filepath.Join(files, "manifest.json"), []byte(manifest), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pruneClientUpdates(root, "0.1.13-beta.2", false)
+	if _, err := os.Stat(path("0.1.13-beta.2")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("current beta stage retained")
+	}
+	for _, v := range []string{"0.1.13-beta.1", "0.1.13-beta.10", "0.1.13"} {
+		if _, err := os.Stat(path(v)); err != nil {
+			t.Fatalf("removed mismatched or newer stage %s", v)
+		}
+	}
+}
+
 func TestClientUpdateParentHandle(t *testing.T) {
 	if out := os.Getenv("GROUTE_TEST_UPDATE_HANDLE"); out != "" {
 		// Only the spawned child receives the real, inherited wait handle.

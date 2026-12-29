@@ -9,6 +9,7 @@
   import Home from './lib/Home.svelte';
   import Rules from './lib/Rules.svelte';
   import Profiles from './lib/Profiles.svelte';
+  import ServerDiagnostics from './lib/ServerDiagnostics.svelte';
   import Subscriptions from './lib/Subscriptions.svelte';
   import ConnectionViews from './lib/ConnectionViews.svelte';
   import Logs from './lib/Logs.svelte';
@@ -35,6 +36,7 @@
     { id: 'home', label: 'Главная', icon: 'home' },
     { id: 'rules', label: 'Правила', icon: 'rules' },
     { id: 'servers', label: 'Серверы', icon: 'server' },
+    { id: 'diagnostics', label: 'Скорость и сервисы', icon: 'gauge', windows: true },
     { id: 'subs', label: 'Подписки', icon: 'rss' },
     { id: 'dpi', label: 'Обход DPI', icon: 'shield' }, // zapret (Windows) and «Telegram без VPN» (both)
     { id: 'proxies', label: 'Прокси', icon: 'zap', expert: true },
@@ -431,7 +433,7 @@
       {#if page === 'home' && updates?.app && !updates.appSkipped}
         <div class="note info row">
           <Icon name="download" size={16} />
-          <span class="grow">Доступна новая версия GRoute. У вас {updates.current}.</span>
+          <span class="grow">Доступна {updates.app.version.includes('-beta.') ? 'бета-версия' : 'новая версия'} GRoute. У вас {updates.current}.</span>
           <button class="primary" onclick={() => (showUpdate = true)}>Обновить до {updates.app.version.replace(/^v/, '')}</button>
         </div>
       {/if}
@@ -481,6 +483,8 @@
         <Rules />
       {:else if page === 'servers'}
         <Profiles onchange={refreshProfiles} />
+      {:else if page === 'diagnostics'}
+        <ServerDiagnostics {go} />
       {:else if page === 'subs'}
         <Subscriptions onchange={refreshProfiles} />
       {:else if page === 'proxies'}

@@ -1026,7 +1026,27 @@ export function isStale(e: unknown): boolean {
   return errText(e).startsWith(staleText);
 }
 
+export type TrafficRate = { up: number; down: number };
+export type TrafficPoint = { at: number; vpn?: TrafficRate; direct?: TrafficRate };
+export type SpeedProvider = 'speedtest' | 'yandex';
+export type SpeedTestState = { profileId: string; provider: SpeedProvider | ''; running: boolean; error?: string };
+export type ServiceResult = {
+  id: string;
+  name: string;
+  state: 'idle' | 'waiting' | 'checking' | 'available' | 'restricted' | 'failed' | 'unknown' | 'cancelled';
+  detail?: string;
+  region?: string;
+};
+export type ServiceCheckState = { profileId: string; running: boolean; items: ServiceResult[] };
+
 interface GUI {
+  HomeTraffic(after: number): Promise<TrafficPoint[] | null>;
+  StartSpeedTest(profileId: string, provider: SpeedProvider): Promise<void>;
+  StopSpeedTest(): Promise<void>;
+  SpeedTestState(): Promise<SpeedTestState>;
+  StartServiceChecks(profileId: string, serviceId: string): Promise<void>;
+  StopServiceChecks(): Promise<void>;
+  ServiceCheckState(): Promise<ServiceCheckState>;
   SaveEngineOptions(o: EngineOptions): Promise<SaveResult>;
   SetWindowsTUN(enabled: boolean): Promise<void>;
 }

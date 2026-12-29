@@ -20,6 +20,7 @@ import (
 const (
 	PrioMain    = 1000
 	PrioMainAlt = 1001 // used while hot-swapping the main filter
+	PrioDirect  = 1005 // passively observe replies before either main handle injects
 	PrioDNS     = 1010
 	PrioSocket  = 1020
 	PrioFlow    = 1030

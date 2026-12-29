@@ -135,6 +135,11 @@ type Stats struct {
 	UDPTunneled int64 `json:"udpTunneled"`
 	UDPDropped  int64 `json:"udpDropped"`
 	SYNRetries  int64 `json:"synRetries"`
+	// Observed application payloads for the live chart only. The optional
+	// inbound observer can be unavailable while routing is still healthy.
+	DirectSent     int64 `json:"directSent"`
+	DirectRecv     int64 `json:"directRecv"`
+	DirectMeasured bool  `json:"directMeasured"`
 	// FragDropped: IP fragments dropped (their datagram was not direct);
 	// Malformed: outbound packets that did not parse, dropped; Panics:
 	// packets whose handling panicked, dropped.

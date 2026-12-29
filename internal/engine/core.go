@@ -149,6 +149,9 @@ type Core struct {
 	Procs   *procinfo.Cache
 	Flows   *flows.Registry
 	Tunnels Tunnels
+	// Shared live payload totals. Historical flow records keep their own
+	// separate counters and their original measurement semantics.
+	DirectTraffic *flows.DirectTraffic
 	// Inject sends a packet (the platform picks the handle).
 	Inject func(pkt []byte, addr *divert.Address)
 	// directUDP forwards a whole datagram on Wintun, preserving the
@@ -218,6 +221,8 @@ type tcpFlow struct {
 	// answer. A flow of SYNs only (dropped, refused: its SYN-ACK or RST is
 	// inbound and not seen) never gets a FIN or FLOW_DELETED.
 	est bool
+	// Direct application payload ranges, under Core.mu.
+	sent, recv tcpCoverage
 }
 
 type udpFlow struct {
@@ -308,7 +313,8 @@ func NewCore(opt Options, tun Tunnels, procs *procinfo.Cache, inject func([]byte
 		Opt: opt, Rules: &rules.Store{}, DNS: dnscache.New(), NAT: nat.NewTable(),
 		Conns: attrib.NewTable(), Procs: procs, Flows: flows.NewRegistry(5000),
 		Tunnels: tun, Inject: inject, Log: slog.Default(),
-		tcp: map[nat.FlowKey]*tcpFlow{}, udp: map[nat.FlowKey]*udpFlow{},
+		DirectTraffic: &flows.DirectTraffic{},
+		tcp:           map[nat.FlowKey]*tcpFlow{}, udp: map[nat.FlowKey]*udpFlow{},
 		sessions: map[sessKey]*udpSession{}, pending: map[pendKey]*pendingFlow{},
 		rejected: map[nat.FlowKey]time.Time{},
 		gone:     map[nat.FlowKey]time.Time{},
@@ -322,6 +328,7 @@ func NewCore(opt Options, tun Tunnels, procs *procinfo.Cache, inject func([]byte
 
 // Close stops UDP sessions and pending waits.
 func (c *Core) Close() {
+	c.DirectTraffic.Measured.Store(false)
 	c.stopOnce.Do(func() { close(c.stop) })
 	c.mu.Lock()
 	sess := c.sessions
@@ -475,6 +482,9 @@ func (c *Core) tcpOut(p *packet.Packet, addr *divert.Address) {
 		}
 		if flags&(packet.FlagFIN|packet.FlagRST) != 0 && !tf.hasFIN {
 			tf.hasFIN, tf.finAt = true, now
+		}
+		if tf.rec.DirectTraffic != nil && len(p.Payload()) > 0 {
+			tf.rec.DirectTraffic.Add(tf.sent.add(p), 0)
 		}
 		c.mu.Unlock()
 		tf.rec.Sent.Add(int64(len(p.Payload())))
@@ -795,6 +805,9 @@ func (c *Core) udpApply(uf *udpFlow, p *packet.Packet, addr *divert.Address, key
 	switch uf.route {
 	case rules.Direct:
 		uf.rec.Sent.Add(int64(len(p.Payload())))
+		if !c.Opt.WindowsTUN {
+			uf.rec.DirectTraffic.Add(int64(len(p.Payload())), 0)
+		}
 		c.injectDirect(p, addr, uf.rec.PID)
 	case rules.Block:
 	case rules.Tunnel:
@@ -1038,6 +1051,14 @@ func (c *Core) decide(p *packet.Packet, addr *divert.Address, proto uint8, key n
 	// Our own sockets (the relay's Direct dials, Hysteria's control
 	// traffic) are not shown: the relayed flow already describes them.
 	self := known && pid == c.SelfPID
+	// Identify the application once, before publishing its record. Never
+	// attribute unowned sockets, the relay's own dials or VPN transports
+	// (even if the process tree was incomplete) to direct applications.
+	if c.DirectTraffic.Measured.Load() && excluded == "" && known && pid != 0 && pid != 4 &&
+		rec.Path != "" && !ownCoreName(rec.Process) &&
+		!key.Src.Addr().IsLoopback() && !key.Dst.Addr().IsLoopback() {
+		rec.DirectTraffic = c.DirectTraffic
+	}
 	if !self {
 		c.Flows.Open(rec)
 	}
@@ -1198,9 +1219,13 @@ func (c *Core) applyTCP(p *packet.Packet, addr *divert.Address, key nat.FlowKey,
 			c.injectInbound(p, addr)
 			return false
 		}
-		rec.Recv.Store(-1) // inbound of Direct flows is not intercepted
+		rec.Recv.Store(-1) // the optional observer is for session totals only
 		c.mu.Lock()
-		c.tcp[key] = &tcpFlow{rec: rec, last: now}
+		tf := &tcpFlow{rec: rec, last: now}
+		if rec.DirectTraffic != nil {
+			rec.DirectTraffic.Add(tf.sent.add(p), 0)
+		}
+		c.tcp[key] = tf
 		c.mu.Unlock()
 		c.Passed.Add(1)
 		c.finish(rec, rules.Direct, "passed")

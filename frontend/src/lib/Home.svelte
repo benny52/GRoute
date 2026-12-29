@@ -10,6 +10,7 @@
   import TargetOptions from './TargetOptions.svelte';
   import { showSwitchResult, showRulesetError } from './RulesetBar.svelte';
   import HomeSubAlerts from './HomeSubAlerts.svelte'; // subinfo
+  import HomeTraffic from './HomeTraffic.svelte';
   import HomeDNS, { dnsNotesShown, allTunnelsDown } from './HomeDNS.svelte'; // dns
   import { hideNet, netText } from '../state.svelte'; // netmodes
 
@@ -370,7 +371,7 @@
         </p>
       {/if}
       {#if online && since > 0}<p class="faint small">Работает {fmtDuration(since * 1e6)}{st?.killSwitch === 'armed' ? ' · kill switch включён' : ''}</p>{/if}
-      {#if online && st?.tunnels.length}
+      {#if ui.mac && online && st?.tunnels.length}
         <div class="vpn-speed"><span>Общая скорость VPN</span> {@render speedLine(speeds?.total)}</div>
       {/if}
       {#if !ui.profiles.length}{@render tunSwitch()}{/if}
@@ -381,6 +382,10 @@
       {/if}
     </div>
   </section>
+
+  {#if !ui.mac && online && st?.since && !st.since.startsWith('0001')}
+    {#key st.since}<HomeTraffic />{/key}
+  {/if}
 
   {#if st?.killSwitch === 'blocking'}
     <section class="card unsafe">

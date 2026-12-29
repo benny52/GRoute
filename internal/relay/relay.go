@@ -479,16 +479,19 @@ func (s *Server) handle(c net.Conn) {
 		return
 	case action == rules.Direct:
 		res.Route = "direct"
+		if e.Rec != nil {
+			client.direct = e.Rec.DirectTraffic
+		}
 	default:
 		res.Route = "tunnel"
-		if cnt, ok := tun.(Counting); ok {
-			// Count replies as they arrive, even on a stream that stays
-			// open across many tunnel health checks.
-			client.counter = cnt
-			defer func() { cnt.NoteTraffic(res.Sent, 0) }()
-		}
+		client.counter, _ = tun.(Counting)
 	}
 	defer s.untrack(up)
+	// Count successful writes as they happen, including the bytes buffered
+	// while sniffing. A stream may stay open longer than the entire chart.
+	if client.counter != nil || client.direct != nil {
+		up = &meteredUpstream{Conn: up, counter: client.counter, direct: client.direct}
+	}
 	s.setOutcome(e, "relayed")
 	if len(head) > 0 {
 		if _, err := up.Write(head); err != nil {
@@ -707,6 +710,34 @@ func (r *rejectLog) note(now time.Time) (int, bool) {
 // Reset closes c with RST instead of FIN so the application fails fast.
 func Reset(c net.Conn) { socks5.Abort(c) }
 
+// Preserve the half-close and reset behaviour expected by socks5.Pipe.
+type meteredUpstream struct {
+	net.Conn
+	counter Counting
+	direct  *flows.DirectTraffic
+}
+
+func (u *meteredUpstream) Write(b []byte) (int, error) {
+	n, err := u.Conn.Write(b)
+	if n > 0 {
+		if u.counter != nil {
+			u.counter.NoteTraffic(int64(n), 0)
+		} else {
+			u.direct.Add(int64(n), 0)
+		}
+	}
+	return n, err
+}
+
+func (u *meteredUpstream) NetConn() net.Conn { return u.Conn }
+
+func (u *meteredUpstream) CloseWrite() error {
+	if cw, ok := u.Conn.(interface{ CloseWrite() error }); ok {
+		return cw.CloseWrite()
+	}
+	return u.Conn.Close()
+}
+
 // appConn is the application side of a relayed connection. It counts
 // application bytes into the flow record as they pass (reads from the app
 // are "sent", writes to the app are "received") and delays its shutdown
@@ -714,9 +745,10 @@ func Reset(c net.Conn) { socks5.Abort(c) }
 type appConn struct {
 	net.Conn
 	s       *Server
-	rec     *flows.Record // nil: not recorded
-	counter Counting      // nil for direct connections
-	written int64         // by the one goroutine that writes
+	rec     *flows.Record        // nil: not recorded
+	counter Counting             // nil for direct connections
+	direct  *flows.DirectTraffic // only after a successful Direct dial
+	written int64                // by the one goroutine that writes
 	// serverFirst, when set, is called if the first bytes of the
 	// connection come from the server: written before any were read.
 	serverFirst func()
@@ -740,6 +772,7 @@ func (c *appConn) Write(b []byte) (int, error) {
 	}
 	n, err := c.Conn.Write(b)
 	c.written += int64(n)
+	c.direct.Add(0, int64(n))
 	if c.counter != nil && n > 0 {
 		c.counter.NoteTraffic(0, int64(n))
 	}

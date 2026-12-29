@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/lardan099/hyroute/internal/release"
@@ -18,34 +19,41 @@ import (
 const GRouteRepo = "benny52/GRoute"
 const GRouteZipName = "GRoute-portable-windows-amd64.zip"
 
-// Portable releases historically use portable-X.Y.Z. Only canonical
-// three-part client tags qualify, even if a prerelease was marked stable.
-func grouteVersion(tag string) string {
-	number, ok := strings.CutPrefix(tag, "portable-")
-	if !ok {
-		number, ok = strings.CutPrefix(tag, "v")
-	}
+// GRouteBranch maps only canonical client versions (no tag prefix) to a
+// trusted branch. Other tags, including core releases, never become paths.
+func GRouteBranch(number string) string {
 	v, err := release.Parse(number)
-	if !ok || err != nil || number != fmt.Sprintf("%d.%d.%d", v.Major, v.Minor, v.Patch) {
+	if err != nil {
 		return ""
 	}
-	return number
+	base := fmt.Sprintf("%d.%d.%d", v.Major, v.Minor, v.Patch)
+	if number == base {
+		return "main"
+	}
+	suffix, ok := strings.CutPrefix(number, base+"-beta.")
+	n, err := strconv.ParseUint(suffix, 10, 16)
+	if ok && err == nil && n > 0 && suffix == strconv.FormatUint(n, 10) {
+		return "dev"
+	}
+	return ""
 }
 
-func checkGRoute(ctx context.Context, c *release.Client, current string) (Available, bool, error) {
-	return findGRoute(ctx, c, func(version string) bool { return release.Compare(version, current) > 0 })
+func checkGRoute(ctx context.Context, c *release.Client, current string, beta bool) (Available, bool, error) {
+	return findGRoute(ctx, c, beta, func(version string) bool { return release.Compare(version, current) > 0 })
 }
 
 // GRouteInstalledHashes verifies the exact installed release. An unprotected
 // manifest on disk cannot attest to its own contents.
 func GRouteInstalledHashes(ctx context.Context, c *release.Client, current, parent string) (map[string]string, error) {
 	want := strings.TrimPrefix(current, "v")
-	a, ok, err := findGRoute(ctx, c, func(version string) bool { return version == want })
+	// A user who opted out while on a beta can still repair the installed
+	// files before upgrading to a stable version. This is not a new offer.
+	a, ok, err := findGRoute(ctx, c, true, func(version string) bool { return version == want })
 	if err != nil {
 		return nil, err
 	}
 	if !ok {
-		return nil, fmt.Errorf("не удалось подтвердить установленный выпуск GRoute %s из main", current)
+		return nil, fmt.Errorf("не удалось подтвердить установленный выпуск GRoute %s", current)
 	}
 	root, err := os.MkdirTemp(parent, ".check-current-")
 	if err != nil {
@@ -86,7 +94,7 @@ func GRouteInstalledHashes(ctx context.Context, c *release.Client, current, pare
 	return m.Files, nil
 }
 
-func findGRoute(ctx context.Context, c *release.Client, matches func(string) bool) (Available, bool, error) {
+func findGRoute(ctx context.Context, c *release.Client, beta bool, matches func(string) bool) (Available, bool, error) {
 	list, err := c.AllReleases(ctx, GRouteRepo)
 	if err != nil {
 		return Available{}, false, err
@@ -95,24 +103,32 @@ func findGRoute(ctx context.Context, c *release.Client, matches func(string) boo
 		release release.Release
 		asset   release.Asset
 		version string
+		branch  string
 	}
 	var candidates []candidate
 	for _, r := range list {
-		version := grouteVersion(r.Tag)
+		version, ok := strings.CutPrefix(r.Tag, "portable-")
+		if !ok {
+			version, ok = strings.CutPrefix(r.Tag, "v")
+		}
+		branch := GRouteBranch(version)
+		if !ok || r.Draft || branch == "" || r.Prerelease != (branch == "dev") || (r.Prerelease && !beta) || !matches(version) {
+			continue
+		}
 		asset, ok := r.Asset(GRouteZipName)
-		if !r.Draft && !r.Prerelease && ok && asset.URL != "" && version != "" && matches(version) {
-			candidates = append(candidates, candidate{r, asset, version})
+		if ok && asset.URL != "" {
+			candidates = append(candidates, candidate{r, asset, version, branch})
 		}
 	}
 	sort.SliceStable(candidates, func(i, j int) bool {
 		return release.Compare(candidates[i].version, candidates[j].version) > 0
 	})
 	for _, item := range candidates {
-		onMain, err := c.TagOnMain(ctx, GRouteRepo, item.release.Tag)
+		onBranch, err := c.TagOnBranch(ctx, GRouteRepo, item.branch, item.release.Tag)
 		if err != nil {
-			return Available{}, false, fmt.Errorf("не удалось подтвердить выпуск из main: %w", err)
+			return Available{}, false, fmt.Errorf("не удалось подтвердить выпуск из %s: %w", item.branch, err)
 		}
-		if onMain {
+		if onBranch {
 			return verifiedOffer(ctx, c, item.release, item.asset, item.version)
 		}
 	}

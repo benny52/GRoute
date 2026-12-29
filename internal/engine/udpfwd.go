@@ -8,6 +8,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/lardan099/hyroute/internal/flows"
 	"github.com/lardan099/hyroute/internal/packet"
 )
 
@@ -26,6 +27,8 @@ type udpForwarder struct {
 	owner func(netip.AddrPort) (uint32, bool)
 	// deliver writes a packet into the TUN device.
 	deliver func(pkt []byte)
+	// TUN: account only successful I/O on the current owner's socket.
+	traffic func(local, remote netip.AddrPort, owner uint32) *flows.DirectTraffic
 	log     *slog.Logger
 	idle    time.Duration // default 60s
 	dnsIdle time.Duration // a socket that only spoke to port 53; default 10s
@@ -50,6 +53,9 @@ type fwdSock struct {
 	app     netip.AddrPort
 	last    atomic.Int64 // unix nanos
 	onlyDNS atomic.Bool
+	// A receiving-only stream may outlive the outbound decision. Keep
+	// accounting on this socket, never extend the route lifetime. Under f.mu.
+	meters map[netip.AddrPort]*flows.DirectTraffic
 }
 
 func (f *udpForwarder) init() {
@@ -91,11 +97,26 @@ func (f *udpForwarder) sendOwned(p *packet.Packet, owner uint32) {
 	if dst.Port() != 53 {
 		s.onlyDNS.Store(false)
 	}
+	var meter *flows.DirectTraffic
+	if f.traffic != nil {
+		meter = f.traffic(app, dst, s.owner)
+		f.mu.Lock()
+		if meter == nil {
+			delete(s.meters, dst)
+		} else if len(s.meters) < 64 {
+			if s.meters == nil {
+				s.meters = make(map[netip.AddrPort]*flows.DirectTraffic)
+			}
+			s.meters[dst] = meter
+		}
+		f.mu.Unlock()
+	}
 	if _, err := s.conn.WriteToUDPAddrPort(p.Payload(), dst); err != nil {
 		f.Dropped.Add(1)
 		return
 	}
 	f.Sent.Add(1)
+	meter.Add(int64(len(p.Payload())), 0)
 }
 
 func (f *udpForwarder) sock(key fwdKey, owner uint32) *fwdSock {
@@ -177,8 +198,14 @@ func (f *udpForwarder) reply(s *fwdSock, from netip.AddrPort, payload []byte) {
 		return
 	}
 	s.last.Store(time.Now().UnixNano())
+	meter := s.meters[from]
 	f.mu.Unlock()
 	f.Recv.Add(1)
+	if meter == nil && f.traffic != nil {
+		// Additional peers on a busy socket still use the live flow table.
+		meter = f.traffic(s.app, from, s.owner)
+	}
+	meter.Add(0, int64(len(payload)))
 	f.deliver(packet.BuildUDP(from, s.app, payload))
 }
 

@@ -7,13 +7,14 @@
 
   let error = $state('');
   let applying = $state(false);
+  let approving = $state(false);
   // busy is set at once: updates.appStage reaches "downloading" only with
   // the next poll, and until then «Позже» and «Обновить» must be off.
   let busy = $state(false);
   // The download may take long (slow network, up to 20 minutes): «Скрыть»
   // closes the dialog and it goes on. A closed dialog never installs; the
   // package waits for «Установить…» in Settings.
-  const downloading = $derived(!applying && (busy || updates.appStage === 'downloading'));
+  const downloading = $derived(!approving && !applying && (busy || updates.appStage === 'downloading'));
   let closed = false;
   onDestroy(() => (closed = true));
   onMount(() => {
@@ -51,7 +52,9 @@
     error = '';
     try {
       const version = updates.app.version;
+      approving = true;
       if (await api.ApproveAppUpdate(version)) return;
+      approving = false;
       if (updates.appStage !== 'ready') await api.DownloadAppVersion(version);
       // Install only from an open dialog, never behind the user's back:
       // the downloaded update stays ready for «Установить…» in Settings.
@@ -60,6 +63,7 @@
         await api.ApplyAppUpdate(); // GRoute exits; the updater takes over
       }
     } catch (e) {
+      approving = false;
       error = errText(e);
       applying = false;
     }
@@ -68,7 +72,7 @@
   }
 
   function dismiss() {
-    if (closed || applying) return;
+    if (closed || approving || applying) return;
     closed = true;
     onclose();
   }
@@ -89,10 +93,12 @@
 {#if updates.app}
   <dialog class="dialog panel" use:present aria-labelledby="client-update-title" oncancel={(e) => { e.preventDefault(); dismiss(); }}>
     <h2 id="client-update-title" tabindex="-1">Обновление GRoute</h2>
-    <p>Сейчас <b>{updates.current}</b> → новая версия <b>{updates.app.version}</b> <span class="muted">({fmtBytes(updates.app.size)})</span></p>
+    <p>Сейчас <b>{updates.current}</b> → {updates.app.version.includes('-beta.') ? 'бета-версия из dev' : 'новая версия'} <b>{updates.app.version}</b> <span class="muted">({fmtBytes(updates.app.size)})</span></p>
     <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
     <div class="notes" tabindex="0" role="region" aria-label="Описание изменений">{updates.app.notes || 'Описание изменений не приложено.'}</div>
-    {#if updates.appStage === 'downloading' || (busy && !applying)}
+    {#if approving}
+      <p class="muted">Проверяем права на обновление. Если Windows запросит подтверждение, разрешите или отмените установку.</p>
+    {:else if downloading}
       <div class="bar"><div style="width: {Math.round(updates.appProgress * 100)}%"></div></div>
       <p class="muted">Загружаем файлы и проверяем SHA-256. Если скрыть окно, загрузка продолжится. Завершить установку можно в «Настройках».</p>
     {:else if applying}

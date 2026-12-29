@@ -129,7 +129,7 @@
   // Like saveRouting: shown at once, saved in click order, read back after
   // the last save.
   let prefsSaving: Promise<unknown> = Promise.resolve();
-  let prefsPending = 0;
+  let prefsPending = $state(0);
   async function savePrefs(patch: Partial<Prefs>) {
     if (!prefsLoaded) return; // settle puts the control back
     const next = { ...prefs, ...patch };
@@ -256,9 +256,9 @@
           <span>
             <b>{updates.current}</b>
             {#if updates.app}
-              → доступна <b>{updates.app.version}</b>
+              → доступна {updates.app.version.includes('-beta.') ? 'бета-версия' : 'версия'} <b>{updates.app.version}</b>
               {#if updates.appStage === 'downloading'}(загрузка {Math.round(updates.appProgress * 100)}%){/if}
-              <button onclick={oninstall}>Установить GRoute {updates.app.version}…</button>
+              <button onclick={oninstall} disabled={prefsPending > 0 || (updates.app.version.includes('-beta.') && prefs.updateChannel !== 'beta')}>Установить GRoute {updates.app.version}…</button>
             {:else if checkedUpdates && !updates.appError}
               <span class="muted">— последняя версия</span>
             {/if}
@@ -266,7 +266,23 @@
           </span>
           {#if updates.appError}<span></span><span class="err">{hide(updates.appError)}</span>{/if}
         </div>
-      <CoreUpdates {updates} {onupdates} installHysteria={installCore} hysteriaInstalling={coreInstalling}
+      {#if ui.portable}
+        <div class="channel">
+          <label class="check">
+            <input type="checkbox" checked={prefs.updateChannel === 'beta'} disabled={!prefsLoaded}
+              onchange={(e) => settle(e, (el) => savePrefs({ updateChannel: el.checked ? 'beta' : 'stable' }), () => prefs.updateChannel === 'beta')} />
+            Устанавливать бета-версии
+          </label>
+          <p class="muted small">
+            {#if prefs.updateChannel === 'beta'}
+              GRoute предложит самый новый выпуск из стабильных версий main и бета-версий dev. В бета-версиях возможны ошибки.
+            {:else}
+              Только стабильные выпуски GRoute из main.{#if updates.current.includes('-beta.')} Текущая бета останется до выхода более новой стабильной версии.{/if}
+            {/if}
+          </p>
+        </div>
+      {/if}
+      <CoreUpdates {updates} {onupdates} savingPrefs={prefsPending > 0} installHysteria={installCore} hysteriaInstalling={coreInstalling}
         needsAdmin={info ? !!info.canRestartAsAdmin : undefined} online={!offline} />
         <div class="opts">
           <label class="check"><input type="radio" name="upd" value="auto" checked={updateMode === 'auto'} disabled={!prefsLoaded} onchange={(e) => settle(e, () => savePrefs({ updateCheck: 'auto' }), () => updateMode)} /> Проверять автоматически</label>
@@ -275,8 +291,7 @@
           <span class="muted">По кнопке «Проверить обновления».</span>
         </div>
         <p class="muted small">
-          {#if ui.portable}Обновления GRoute берутся из стабильных выпусков benny52/GRoute для ветки main.{:else}Источник выпусков клиента — {updates.repo || 'не задан'}.{/if}
-          Перед установкой GRoute проверяет SHA-256 архива.
+          Источник выпусков клиента — {updates.repo || 'не задан'}. Перед установкой GRoute запрашивает подтверждение и проверяет SHA-256 архива.
         </p>
     {/if}
   </section>
@@ -536,6 +551,8 @@
   .small { font-size: 12px; }
   .kv { display: grid; grid-template-columns: max-content 1fr; gap: 6px 16px; margin-bottom: 10px; user-select: text; }
   .err { color: var(--block); }
+  .channel { margin: 12px 0; }
+  .channel p { margin: 3px 0 0 30px; }
   .opts { display: grid; grid-template-columns: max-content 1fr; gap: 8px 16px; align-items: center; margin: 12px 0 8px; }
   .diag { width: 100%; margin-top: 10px; font-size: 12px; }
   @media (max-width: 800px) {

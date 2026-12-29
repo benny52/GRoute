@@ -463,6 +463,7 @@ func (c *Core) fragFirstLocked(act *fragAct, fk packet.FragKey, key nat.FlowKey,
 			c.fragSetLocked(fk, e, fragPass, now.Add(fragPassTTL)).flow = key
 			act.inject = true
 			uf.rec.Sent.Add(int64(f.UDPLen - 8))
+			uf.rec.DirectTraffic.Add(int64(f.UDPLen-8), 0)
 		case uf.route == rules.Block:
 			c.fragSetLocked(fk, e, fragDrop, now.Add(fragPassTTL)).flow = key
 			c.FragDropped.Add(1)

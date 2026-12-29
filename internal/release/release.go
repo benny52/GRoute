@@ -112,14 +112,14 @@ func (c *Client) get(ctx context.Context, url string) (*http.Response, error) {
 	return resp, nil
 }
 
-// TagOnMain checks the actual tag commit, including releases published with
+// TagOnBranch checks the actual tag commit, including releases published with
 // a commit SHA as target_commitish. The second page omits the changed files.
-func (c *Client) TagOnMain(ctx context.Context, repo, tag string) (bool, error) {
+func (c *Client) TagOnBranch(ctx context.Context, repo, branch, tag string) (bool, error) {
 	api := c.API
 	if api == "" {
 		api = "https://api.github.com"
 	}
-	body, err := c.Fetch(ctx, api+"/repos/"+repo+"/compare/main..."+url.PathEscape(tag)+"?per_page=1&page=2")
+	body, err := c.Fetch(ctx, api+"/repos/"+repo+"/compare/"+url.PathEscape(branch)+"..."+url.PathEscape(tag)+"?per_page=1&page=2")
 	if err != nil {
 		return false, err
 	}

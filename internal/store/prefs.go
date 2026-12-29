@@ -17,7 +17,7 @@ type Prefs struct {
 	// UpdateCheck: "auto" checks HyRoute and Hysteria releases at start
 	// and every 12 h; "manual" only on the button.
 	UpdateCheck string `json:"updateCheck,omitempty"`
-	// UpdateChannel: "stable" (a "beta" channel may come later).
+	// UpdateChannel: stable (also when absent), or beta to include dev prereleases.
 	UpdateChannel string `json:"updateChannel,omitempty"`
 	// SkipVersion: the HyRoute version the user postponed ("Позже").
 	SkipVersion string `json:"skipVersion,omitempty"`

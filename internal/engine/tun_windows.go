@@ -124,6 +124,7 @@ func (e *Engine) startTun() error {
 	e.driverVersion = "Wintun"
 	e.stop = make(chan struct{})
 	e.running.Store(true)
+	e.DirectTraffic.Measured.Store(true)
 	e.wg.Add(3)
 	go e.tunReadLoop()
 	go e.tunMaintain()

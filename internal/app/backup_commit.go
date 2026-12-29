@@ -146,7 +146,8 @@ func (c *Controller) installLoadedLocked(ls []loaded) (dnsErr error) {
 				}
 			}
 		case "prefs.json":
-			c.prefs, c.prefsBroken = l.prefs, l.err
+			c.replacePrefsLocked(l.prefs)
+			c.prefsBroken = l.err
 		case "proxies.json":
 			c.proxies, c.proxiesBroken = l.proxies, l.err
 			for _, p := range l.proxies {
@@ -397,7 +398,7 @@ func (c *Controller) commitRestoreLocked(pl *restorePlan, before map[string]stor
 		c.proxies = slices.Clone(next.Proxies)
 	}
 	if has("prefs.json") {
-		c.prefs = next.Prefs
+		c.replacePrefsLocked(next.Prefs)
 	}
 	if has("networks.json") {
 		c.netInstallLocked(next.Net) // never acts

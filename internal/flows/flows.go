@@ -12,6 +12,25 @@ import (
 	"github.com/lardan099/hyroute/internal/logx"
 )
 
+// DirectTraffic holds payload bytes for the current session only. A
+// missing observation source is distinct from an idle connection.
+type DirectTraffic struct {
+	Measured   atomic.Bool
+	Sent, Recv atomic.Int64
+}
+
+func (d *DirectTraffic) Add(sent, recv int64) {
+	if d == nil || !d.Measured.Load() {
+		return
+	}
+	if sent > 0 {
+		d.Sent.Add(sent)
+	}
+	if recv > 0 {
+		d.Recv.Add(recv)
+	}
+}
+
 // Record is one flow. Identity fields are set before Open; the rest is
 // updated through Set while the flow lives.
 type Record struct {
@@ -24,10 +43,13 @@ type Record struct {
 	Dst     netip.AddrPort
 	Start   time.Time
 
-	// Sent/Recv are exact for relayed and tunneled UDP flows. For Direct
-	// TCP only Sent is known (inbound is not intercepted): Recv stays -1.
+	// Sent/Recv are exact for relayed and tunneled UDP flows. Packet-level
+	// Direct records keep Recv at -1; the live observer is session-only.
 	Sent atomic.Int64
 	Recv atomic.Int64
+	// Shared by identified application flows. Use only after a Direct
+	// decision, including one made later by the relay. Never persisted.
+	DirectTraffic *DirectTraffic `json:"-"`
 	// bigudp
 	// TooBig: UDP datagrams dropped as larger than Hysteria carries.
 	TooBig atomic.Int64

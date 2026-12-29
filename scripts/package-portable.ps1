@@ -5,7 +5,8 @@
 #Requires -Version 5.1
 param(
     [string]$RuntimeDir = (Join-Path (Split-Path -Parent $PSScriptRoot) 'bin'),
-    [string]$TestOutputDirectory
+    [string]$TestOutputDirectory,
+    [ValidateRange(0,65535)][int]$BetaNumber = 0
 )
 
 $ErrorActionPreference = 'Stop'
@@ -54,6 +55,12 @@ try {
     $buildNumber = 1 + [int]::Parse([IO.File]::ReadAllText($counter).Trim())
     if ($buildNumber -lt 1 -or $buildNumber -gt 65535) { throw 'Build number exceeds the Windows version field' }
     $version = "0.1.$buildNumber"
+    if ($BetaNumber -gt 0) {
+        $version += "-beta.$BetaNumber"
+        # A beta has its own output. The same number remains available for
+        # the stable release after beta.1, beta.2, ... have been tested.
+        if (!$TestOutputDirectory) { $dist = Join-Path $dist $version }
+    }
     $go = 'go'
     if (Test-Path -LiteralPath (Join-Path $work 'go/bin/go.exe')) {
         $go = Join-Path $work 'go/bin/go.exe'
@@ -146,7 +153,7 @@ try {
     if ($versionInfo.FileVersion -ne $version -or $versionInfo.ProductVersion -ne $version) { throw 'GRoute.exe has an unexpected version' }
     # Reserve the verified number before exposing its archive. A failure to
     # replace a locked ZIP can skip a number, but cannot reuse one.
-    if (!$TestOutputDirectory) {
+    if (!$TestOutputDirectory -and $BetaNumber -eq 0) {
         $nextCounter = Join-Path $stage 'next-build.txt'
         [IO.File]::WriteAllText($nextCounter, "$buildNumber" + [Environment]::NewLine)
         [IO.File]::Replace($nextCounter, $counter, [NullString]::Value)

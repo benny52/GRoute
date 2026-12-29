@@ -87,27 +87,108 @@ func TestSniffTLSTunnelRemoteDNS(t *testing.T) {
 
 func TestSniffHTTPDirectForwardsBufferUnchanged(t *testing.T) {
 	f, ch := sniffFixture(t, rules.Direct)
-	rec := &flows.Record{}
-	c := f.dialEntry(t, &nat.Entry{Mode: nat.Sniff, Rec: rec})
+	// Observe the exact bytes at the destination. Echoing a GET as an
+	// HTTP response is invalid and can be rejected by local HTTP filters.
+	dst, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dst.Close()
+	direct := &flows.DirectTraffic{}
+	direct.Measured.Store(true)
+	rec := &flows.Record{DirectTraffic: direct}
+	c := f.dialEntry(t, &nat.Entry{Mode: nat.Sniff, Rec: rec, Flow: nat.FlowKey{Dst: dst.Addr().(*net.TCPAddr).AddrPort()}})
 	defer c.Close()
-	req := []byte("GET / HTTP/1.1\r\nHost: plain.example.org\r\n\r\n")
-	echoRoundTrip(t, c, req) // echo server returns exactly the buffered head
+	deadline := time.Now().Add(4 * time.Second)
+	dst.SetDeadline(deadline)
+	c.SetDeadline(deadline)
+	req := "GET / HTTP/1.1\r\nHost: plain.example.org\r\n\r\n"
+	if _, err := io.WriteString(c, req); err != nil {
+		t.Fatal(err)
+	}
+	peer, err := dst.AcceptTCP()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer peer.Close()
+	peer.SetDeadline(deadline)
+	check := func(r io.Reader, want string) {
+		t.Helper()
+		b := make([]byte, len(want))
+		if _, err := io.ReadFull(r, b); err != nil || string(b) != want {
+			t.Fatalf("unexpected HTTP bytes %q, want %q: %v", b, want, err)
+		}
+	}
+	check(peer, req)
 	if d := <-ch; d.domain != "plain.example.org" || d.src != rules.SrcHost {
 		t.Fatalf("%+v", d)
 	}
-	echoRoundTrip(t, c, []byte("more"))
+	reply := "HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nmore"
+	if _, err := io.WriteString(peer, reply); err != nil {
+		t.Fatal(err)
+	}
+	check(c, reply)
+	if _, err := io.WriteString(c, req); err != nil {
+		t.Fatal(err)
+	}
+	check(peer, req)
+	peer.Close()
 	c.Close()
 	r := <-f.done
 	if r.Route != "direct" || r.Stage != "sniff" || f.relay.Direct.Load() != 1 {
 		t.Fatalf("%+v", r)
 	}
-	if rec.Sent.Load() != int64(len(req)+4) {
-		t.Fatalf("sent %d", rec.Sent.Load())
+	if rec.Sent.Load() != int64(2*len(req)) || direct.Sent.Load() != rec.Sent.Load() || direct.Recv.Load() != int64(len(reply)) {
+		t.Fatalf("sent %d, direct ↑%d ↓%d", rec.Sent.Load(), direct.Sent.Load(), direct.Recv.Load())
 	}
 	select {
 	case a := <-f.seen:
 		t.Fatalf("direct flow went through socks: %v", a)
 	default:
+	}
+}
+
+func TestDirectTrafficRelay(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		mode   nat.Mode
+		action rules.Action
+	}{
+		{"TUN", nat.Direct, rules.Direct},
+		{"sniff direct", nat.Sniff, rules.Direct},
+		{"sniff VPN", nat.Sniff, rules.Tunnel},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, _ := sniffFixture(t, tc.action)
+			d := &flows.DirectTraffic{}
+			d.Measured.Store(true)
+			c := f.dialEntry(t, &nat.Entry{Mode: tc.mode, Rec: &flows.Record{DirectTraffic: d}})
+			defer c.Close()
+			// Include the header consumed before the decision, then stream
+			// more data without closing the connection.
+			req := []byte{0x01, 0x02, 0x03, 0x04, 0x05}
+			echoRoundTrip(t, c, req)
+			echoRoundTrip(t, c, []byte("ping"))
+			want := int64(len(req) + 4)
+			if tc.action == rules.Tunnel {
+				want = 0
+			}
+			deadline := time.Now().Add(time.Second)
+			for d.Recv.Load() < want && time.Now().Before(deadline) {
+				time.Sleep(time.Millisecond)
+			}
+			if d.Sent.Load() != want || d.Recv.Load() != want {
+				t.Fatalf("live bytes: ↑%d ↓%d, want %d each", d.Sent.Load(), d.Recv.Load(), want)
+			}
+			if tc.action == rules.Tunnel && f.tunnel.sent.Load() != int64(len(req)+4) {
+				t.Fatal("buffered VPN upload missing before close")
+			}
+			c.Close()
+			<-f.done
+			if d.Sent.Load() != want || d.Recv.Load() != want {
+				t.Fatal("relay counted bytes again on close")
+			}
+		})
 	}
 }
 
