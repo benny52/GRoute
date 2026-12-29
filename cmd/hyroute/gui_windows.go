@@ -251,19 +251,23 @@ func (g *GUI) ApplyAppUpdate() error {
 }
 
 func (g *GUI) applyAppUpdate() error {
-	limited := false
+	limited, installed := false, false
 	if isPortableBuild() {
 		exe, err := os.Executable()
 		if err != nil || !strings.EqualFold(filepath.Base(exe), "GRoute.exe") {
 			return errors.New("для обновления верните программе имя GRoute.exe")
 		}
 		elevated := windows.GetCurrentProcessToken().IsElevated()
-		if installedGRoute(exe) {
-			if !elevated || !protectedLocation(g.dllDir) {
-				return errors.New("обновление установленного клиента требует прав администратора и защищённой папки GRoute в Program Files")
+		installed = installedGRoute(exe)
+		limited = !installed && elevated
+		if installed && !elevated {
+			// A staged update can also be applied from a newly opened window.
+			offer := g.ctl.Updates().App
+			if offer == nil {
+				return errors.New("проверьте обновления снова")
 			}
-		} else {
-			limited = elevated
+			_, err := g.ApproveAppUpdate(offer.Version)
+			return err
 		}
 	}
 	if updaterRunning() {
@@ -276,6 +280,17 @@ func (g *GUI) applyAppUpdate() error {
 	m, err := update.Verify(dir)
 	if err != nil {
 		return err
+	}
+	if installed {
+		if err := g.checkInstalledUpdate(dir); err != nil {
+			return err
+		}
+		// Consent and verification can take time. Do not apply a different offer.
+		if path, version, e := g.ctl.ReadyUpdate(); e != nil {
+			return e
+		} else if path != dir || version != ver {
+			return errors.New("предлагаемая версия изменилась. Проверьте обновления снова")
+		}
 	}
 	runDir := filepath.Join(filepath.Dir(dir), "run")
 	if err := os.MkdirAll(runDir, 0o755); err != nil {

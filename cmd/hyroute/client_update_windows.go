@@ -17,6 +17,7 @@ import (
 	"github.com/lardan099/hyroute/internal/release"
 	"github.com/lardan099/hyroute/internal/store"
 	"github.com/lardan099/hyroute/internal/update"
+	"github.com/lardan099/hyroute/internal/wininstall"
 	"golang.org/x/sys/windows"
 )
 
@@ -76,15 +77,47 @@ func pruneClientUpdates(components, current string, elevated bool) {
 // ApproveAppUpdate requests UAC before fetching an installed update. The new
 // process checks the selected release again and uses its own protected staging.
 func (g *GUI) ApproveAppUpdate(tag string) (bool, error) {
-	st := g.ctl.Updates()
-	if st.App == nil || st.App.Version != tag {
+	return requestUpdateAdmin(g.ctl.Updates().App, tag, canRestartAsAdmin() && runningInstalledGRoute(), func() error {
+		return g.restartAsAdmin(true, func(exe string, pid int) error {
+			return wininstall.ElevateChecked(exe, func() (map[string]string, error) {
+				return update.GRouteInstalledHashes(g.life, g.ctl.Updater.Client, g.ctl.Version, os.TempDir())
+			}, func() error { return launchAsAdmin(exe, pid, "update:"+tag) })
+		})
+	})
+}
+
+func requestUpdateAdmin(offer *update.Available, tag string, needed bool, restart func() error) (bool, error) {
+	if offer == nil || offer.Version != tag {
 		return false, errors.New("предлагаемая версия изменилась. Проверьте обновления снова")
 	}
-	if !canRestartAsAdmin() || !runningInstalledGRoute() {
+	if !needed {
 		return false, nil
 	}
-	err := g.restartAsAdmin(true, func(exe string, pid int) error { return launchAsAdmin(exe, pid, "update:"+tag) })
+	err := restart()
 	return err == nil, err
+}
+
+func confirmUpdatePermissions() bool {
+	title, _ := windows.UTF16PtrFromString("Обновление GRoute")
+	body, _ := windows.UTF16PtrFromString("Восстановить защиту файлов GRoute и продолжить обновление?\n\nНекоторые файлы программы можно менять без прав администратора. GRoute загрузит текущий выпуск с GitHub для сверки и исправит права только у совпавших файлов. Настройки сохранятся.")
+	answer, err := windows.MessageBox(0, body, title, windows.MB_YESNO|windows.MB_DEFBUTTON2|windows.MB_ICONWARNING|windows.MB_TOPMOST)
+	return err == nil && answer == 6 // IDYES
+}
+
+// Before stopping routing, check the same paths the privileged updater uses.
+func (g *GUI) checkInstalledUpdate(stage string) error {
+	guard, err := wininstall.NewGuard()
+	if err != nil {
+		return err
+	}
+	defer guard.Close()
+	u := g.ctl.Updater
+	if err := guard.Staging(stage, core.ProductDir("GRoute")); err != nil {
+		return err
+	}
+	return guard.EnsureInstalled(g.dllDir, confirmUpdatePermissions, func() (map[string]string, error) {
+		return update.GRouteInstalledHashes(g.life, u.Client, g.ctl.Version, u.Dir)
+	})
 }
 
 func (g *GUI) ResumeAppUpdate() string {
