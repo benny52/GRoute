@@ -1,4 +1,4 @@
-// Package backup is the .hyroute-backup file format: an envelope with an
+// Package backup is the .groute-backup file format: an envelope with an
 // Argon2id + AES-256-GCM encrypted (or, without secrets, plain) payload of
 // named sections. It knows nothing about the sections' contents.
 //
@@ -24,8 +24,10 @@ import (
 )
 
 const (
-	Ext         = ".hyroute-backup"
-	Format      = "hyroute-backup"
+	Format      = "groute-backup"
+	Ext         = "." + Format
+	priorFormat = "hyroute-backup"
+	PriorExt    = "." + priorFormat
 	Version     = 1
 	MaxFile     = 96 << 20 // envelope: base64 of gzip, or plain JSON
 	MaxPayload  = 64 << 20 // decompressed payload: configuration + stats.MaxExport (32 MiB)
@@ -102,15 +104,15 @@ type Payload struct {
 }
 
 var (
-	ErrForeign  = message("Это не резервная копия HyRoute")
+	ErrForeign  = message("Неизвестный формат резервной копии")
 	ErrDamaged  = message("Файл резервной копии повреждён")
 	ErrPassword = message("Неверный пароль или файл повреждён")
-	ErrTooLarge = message("Файл слишком большой для резервной копии HyRoute (больше 96 МБ)")
+	ErrTooLarge = message("Файл слишком большой для резервной копии GRoute (больше 96 МБ)")
 	ErrTooBig   = message("Копия получилась больше 96 МБ: снимите «Статистика» и повторите") // Encode
 	// ErrPayloadBig: the data inside (unpacked) is over MaxPayload, though
 	// the file itself may be small.
 	ErrPayloadBig  = message("Данные копии больше 64 МБ: снимите крупные разделы (статистику, правила с большими списками) и повторите") // Encode
-	ErrPayloadOpen = message("Данные в этой копии больше 64 МБ: HyRoute их не откроет")
+	ErrPayloadOpen = message("Данные в этой копии превышают предел GRoute в 64 МБ")
 	ErrSecrets     = message("Без пароля нельзя сохранить пароли, ссылки подписок и статистику")
 	ErrShort       = message("Пароль — не меньше 8 символов")
 )
@@ -124,7 +126,7 @@ func (m message) Error() string { return string(m) }
 type NewerError struct{ Version int }
 
 func (e *NewerError) Error() string {
-	return fmt.Sprintf("Копия сделана более новой версией HyRoute (формат %d). Обновите HyRoute и повторите", e.Version)
+	return fmt.Sprintf("Копия использует более новый формат %d. Обновите GRoute и повторите", e.Version)
 }
 
 // damaged is ErrDamaged with a detail (JSON errors of a plain file).
@@ -218,7 +220,7 @@ func Encode(p *Payload, password string) ([]byte, error) {
 // aad binds the header to the ciphertext: any change fails authentication.
 func aad(f *File) []byte {
 	k := f.KDF
-	return fmt.Appendf(nil, "hyroute-backup/%d/%s/%s/%d/%d/%d/%x", f.Version, f.Cipher, k.Name, k.Time, k.MemoryKiB, k.Threads, k.Salt)
+	return fmt.Appendf(nil, "%s/%d/%s/%s/%d/%d/%d/%x", f.Format, f.Version, f.Cipher, k.Name, k.Time, k.MemoryKiB, k.Threads, k.Salt)
 }
 
 func newGCM(password string, k *KDF) (cipher.AEAD, error) {
@@ -254,10 +256,13 @@ func Parse(b []byte) (*File, error) {
 		return nil, ErrForeign
 	}
 	var format string
-	if json.Unmarshal(top["format"], &format) != nil || format != Format {
+	if json.Unmarshal(top["format"], &format) != nil || (format != Format && format != priorFormat) {
 		return nil, ErrForeign
 	}
 	if _, ok := top["kind"]; ok {
+		if format != priorFormat {
+			return nil, ErrDamaged
+		}
 		return parseLegacy(b)
 	}
 	var f File

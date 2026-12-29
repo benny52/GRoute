@@ -261,6 +261,9 @@ func (c *Controller) SaveRulesIn(g EditGuard, cfg rules.Config) (SaveResult, err
 func (c *Controller) SaveEngineOptions(o settings.EngineOptions) (SaveResult, error) {
 	return c.commitWith(func() (settings.Settings, string, bool, error) {
 		st := c.Settings()
+		// The capture mode has its own lifecycle transaction. An old options
+		// form must not silently switch it back on the next connection.
+		o.WindowsTUN = st.WindowsTUN
 		st.SetOptions(o)
 		return st, "", true, nil
 	})
@@ -338,7 +341,8 @@ func (c *Controller) commitWith(next func() (st settings.Settings, editID string
 
 func engineOptionsDiffer(a, b *settings.Settings) bool {
 	return a.QUICBlocked() != b.QUICBlocked() || a.IPv6TunnelBlocked() != b.IPv6TunnelBlocked() ||
-		a.RemoteDNS() != b.RemoteDNS() || a.SniffTimeout() != b.SniffTimeout()
+		a.RemoteDNS() != b.RemoteDNS() || a.SniffTimeout() != b.SniffTimeout() ||
+		a.TUNEnabled() != b.TUNEnabled() || (b.TUNEnabled() && a.EffectiveTUNMTU() != b.EffectiveTUNMTU())
 }
 
 // RuleWarning is a problem with one rule's profile.

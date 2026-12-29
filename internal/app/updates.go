@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -21,6 +22,9 @@ type Updater struct {
 	// RequiresAdmin is set by the ordinary Windows portable process. The
 	// elevated instance writes the common, administrator-owned core store.
 	RequiresAdmin bool
+	// UserStage stores an unelevated portable download under the user's Data.
+	// Elevated builds always stage executable files in protected ProgramData.
+	UserStage bool
 	// Repo is HyRoute's GitHub repository ("owner/name"); empty disables
 	// self-update.
 	Repo string
@@ -251,12 +255,20 @@ func (c *Controller) refreshKillSwitchApps() {
 
 // DownloadAppUpdate downloads and verifies the offered HyRoute package.
 func (c *Controller) DownloadAppUpdate() error {
+	return c.DownloadAppVersion("")
+}
+
+func (c *Controller) DownloadAppVersion(version string) error {
 	u := c.Updater
 	if u == nil || u.CoresOnly {
 		return errors.New("обновление недоступно")
 	}
 	u.mu.Lock()
 	a := u.state.App
+	if version != "" && (a == nil || a.Version != version) {
+		u.mu.Unlock()
+		return errors.New("предлагаемая версия изменилась. Выберите обновление снова")
+	}
 	if a == nil || u.state.AppStage == "downloading" {
 		u.mu.Unlock()
 		return errors.New("нет доступного обновления")
@@ -264,7 +276,11 @@ func (c *Controller) DownloadAppUpdate() error {
 	u.state.AppStage, u.state.AppProgress, u.state.AppError = "downloading", 0, ""
 	u.mu.Unlock()
 	c.changed()
-	if err := core.ProtectDir(u.Dir); err != nil {
+	prepare := core.ProtectDir
+	if u.UserStage {
+		prepare = func(path string) error { return os.MkdirAll(path, 0o700) }
+	}
+	if err := prepare(u.Dir); err != nil {
 		u.set(func(s *UpdatesState) { s.AppStage, s.AppError = "", err.Error() })
 		c.changed()
 		return err

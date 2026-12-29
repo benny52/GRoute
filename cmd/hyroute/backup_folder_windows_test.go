@@ -39,7 +39,7 @@ func TestBackupDialogFolderOccupied(t *testing.T) {
 	}
 	now := time.Date(2026, 11, 19, 9, 8, 7, 123000000, time.UTC)
 	options := backupSaveOptions(dir, err, now)
-	if options.DefaultDirectory != "" || !strings.Contains(options.Title, "Backup недоступна") || options.DefaultFilename != "GRoute-2026-11-19_09-08-07.123.hyroute-backup" {
+	if options.DefaultDirectory != "" || !strings.Contains(options.Title, "Backup недоступна") || options.DefaultFilename != "GRoute-2026-11-19_09-08-07.123.groute-backup" {
 		t.Fatalf("cannot choose another folder with the GRoute filename: %+v", options)
 	}
 	alternate := filepath.Join(t.TempDir(), options.DefaultFilename)

@@ -1,5 +1,5 @@
 <script lang="ts">
-  // «Резервная копия» in Settings: save a .hyroute-backup file
+  // «Резервная копия» in Settings: save a .groute-backup file
   // (BackupSave), restore one (the global BackupRestore dialog) and take the
   // last restore back («Вернуть как было»).
   import { onMount } from 'svelte';
@@ -73,7 +73,7 @@
 <section class="card">
   <h2><Icon name="database" size={17} /> Резервная копия</h2>
   <p class="muted small">
-    Чтобы вернуть настройки до мастера, выберите сохранённый файл <code>.hyroute-backup</code>. Перед восстановлением GRoute покажет, какие настройки изменятся.
+    Чтобы вернуть настройки до мастера, выберите сохранённый файл <code>.groute-backup</code>. Перед восстановлением GRoute покажет, какие настройки изменятся.
   </p>
   <div class="row">
     <button class="primary" onclick={() => ((saving = true), note(''))}><Icon name="download" size={15} />Сохранить копию…</button>

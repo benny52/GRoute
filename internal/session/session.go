@@ -68,6 +68,8 @@ func RunnerFactory(cfg Config) tunnels.Factory {
 type Config struct {
 	// Dir holds WinDivert.dll, WinDivert64.sys, hysteria.exe and xray.exe.
 	Dir string
+	// CaptureDir holds verified Windows capture libraries for this session.
+	CaptureDir string
 	// PreserveForeignDriver prevents the portable client from taking over
 	// another application's WinDivert service on an explicit Connect.
 	PreserveForeignDriver bool

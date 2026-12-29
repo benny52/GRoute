@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -109,6 +110,33 @@ func (c *Client) get(ctx context.Context, url string) (*http.Response, error) {
 		return nil, fmt.Errorf("GitHub ответил %s", resp.Status)
 	}
 	return resp, nil
+}
+
+// TagOnMain checks the actual tag commit, including releases published with
+// a commit SHA as target_commitish. The second page omits the changed files.
+func (c *Client) TagOnMain(ctx context.Context, repo, tag string) (bool, error) {
+	api := c.API
+	if api == "" {
+		api = "https://api.github.com"
+	}
+	body, err := c.Fetch(ctx, api+"/repos/"+repo+"/compare/main..."+url.PathEscape(tag)+"?per_page=1&page=2")
+	if err != nil {
+		return false, err
+	}
+	var diff struct {
+		Status string `json:"status"`
+	}
+	if err := json.Unmarshal(body, &diff); err != nil {
+		return false, err
+	}
+	switch diff.Status {
+	case "identical", "behind":
+		return true, nil
+	case "ahead", "diverged":
+		return false, nil
+	default:
+		return false, fmt.Errorf("неизвестный результат сравнения GitHub %q", diff.Status)
+	}
 }
 
 // Releases lists the newest releases of owner/repo (drafts skipped).

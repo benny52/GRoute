@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -45,9 +44,12 @@ type GUI struct {
 	dispatchOnce sync.Once
 	dispatchFn   uirpc.Handler
 
-	core        *core.Manager
-	updateEvent string // signal when up (after an update)
-	notice      string // shown once at startup
+	core         *core.Manager
+	updateEvent  string // signal when up (after an update)
+	resumeMu     sync.Mutex
+	resumeUpdate string // consumed by the first window after update elevation
+	offerRouting atomic.Bool
+	notice       string // shown once at startup
 	// After an update the new version is "healthy" when the window is up
 	// (window.ready) and, with --reconnect, the filters are in place again.
 	uiUp, connUp atomic.Bool
@@ -82,6 +84,13 @@ func (g *GUI) reconnectAfterUpdate() {
 	}
 	g.connUp.Store(true)
 	g.signalHealthy()
+}
+
+func (g *GUI) SetWindowsTUN(enabled bool) error {
+	if enabled && canRestartAsAdmin() {
+		return g.restartAsAdmin(true, func(exe string, pid int) error { return launchAsAdmin(exe, pid, "tun") })
+	}
+	return g.ctl.SetWindowsTUN(enabled)
 }
 
 // noteConnected: after an update with --reconnect, any connect that
@@ -226,7 +235,7 @@ func (g *GUI) systemLines() []string {
 
 // errUpdaterWaits: an updater already runs. It waits for HyRoute to exit
 // and then installs the update, so exiting is all it takes.
-var errUpdaterWaits = errors.New("обновление уже запущено и ждёт, пока HyRoute закроется. Выйдите из HyRoute (значок в трее → «Выход»): обновление установится само")
+var errUpdaterWaits = errors.New("обновление уже запущено. Дождитесь его завершения")
 
 // updaterRunning reports whether a hyroute-updater holds its mutex (one
 // an elevated process made: update.UpdaterRunning).
@@ -236,9 +245,29 @@ func updaterRunning() bool { return update.UpdaterRunning() }
 // filters are removed and every Hysteria stops first. The updater waits
 // for this process to end, swaps the files, starts the new version and
 // rolls back if it does not come up.
-func (g *GUI) ApplyAppUpdate() error {
-	if g.updating.Load() {
-		return errors.New("обновление уже устанавливается: HyRoute сейчас закроется")
+func (g *GUI) ApplyAppUpdate() (result error) {
+	if !g.updating.CompareAndSwap(false, true) {
+		return errors.New("обновление уже устанавливается")
+	}
+	defer func() {
+		if result != nil {
+			g.updating.Store(false)
+		}
+	}()
+	limited := false
+	if isPortableBuild() {
+		exe, err := os.Executable()
+		if err != nil || !strings.EqualFold(filepath.Base(exe), "GRoute.exe") {
+			return errors.New("для обновления верните программе имя GRoute.exe")
+		}
+		elevated := windows.GetCurrentProcessToken().IsElevated()
+		if installedGRoute(exe) {
+			if !elevated || !protectedLocation(g.dllDir) {
+				return errors.New("обновление установленного клиента требует прав администратора и защищённой папки GRoute в Program Files")
+			}
+		} else {
+			limited = elevated
+		}
 	}
 	if updaterRunning() {
 		return errUpdaterWaits
@@ -273,7 +302,11 @@ func (g *GUI) ApplyAppUpdate() error {
 	}
 	var rnd [8]byte
 	rand.Read(rnd[:])
-	event := fmt.Sprintf(`Local\HyRouteUpdate-%x`, rnd)
+	eventPrefix := `Local\HyRouteUpdate-`
+	if isPortableBuild() {
+		eventPrefix = grouteUpdateEventPrefix
+	}
+	event := fmt.Sprintf("%s%x", eventPrefix, rnd)
 	args := []string{"--pid", fmt.Sprint(os.Getpid()), "--staging", dir, "--target", g.dllDir,
 		"--event", event, "--from", g.ctl.Version}
 	// A renamed exe is replaced under its own name: shortcuts and the
@@ -289,16 +322,18 @@ func (g *GUI) ApplyAppUpdate() error {
 	if routingOn(g.ctl.Status()) {
 		// The new version reconnects and reports healthy only once the
 		// driver and filters are up again.
-		args = append(args, "--reconnect")
+		if limited {
+			args = append(args, "--resume-routing-offer")
+		} else {
+			args = append(args, "--reconnect")
+		}
 	}
-	cmd := exec.Command(helper, args...)
-	if err := cmd.Start(); err != nil {
+	if err := startUpdateHelper(helper, args, limited); err != nil {
 		undo()
 		g.ctl.ResumeNetModes()
 		return fmt.Errorf("программа обновления не запустилась: %w", err)
 	}
-	g.updating.Store(true)
-	g.ctl.Log.Info("installing update: HyRoute exits, hyroute-updater replaces the files", "to", ver)
+	g.ctl.Log.Info("installing client update", "to", ver)
 	// The kill switch keeps the internet closed until the new version
 	// reconnects (or the user unblocks it there).
 	g.ctl.HoldKillSwitch()
@@ -316,8 +351,22 @@ func (g *GUI) System() SystemInfo {
 	info := SystemInfo{Build: build, DataDir: g.dataDir, ProgramDir: g.dllDir, FirewallRule: fwrule.Name, Legacy: []string{}, Missing: []string{},
 		ProtectedLocation: protectedLocation(g.dllDir), RuntimeDir: g.runtimeDir, MoveTarget: moveTarget()}
 	info.CanRestartAsAdmin = canRestartAsAdmin()
-	for _, f := range runtimeFilesList {
+	files := runtimeFilesList
+	if isPortableBuild() {
+		st := g.ctl.Settings()
+		if st.TUNEnabled() {
+			files = []string{"hysteria.exe", "xray.exe", "wintun.dll"}
+		}
+	}
+	for _, f := range files {
 		if _, err := os.Stat(filepath.Join(g.runtimeDir, f)); err != nil {
+			// A capture driver is staged on first use. A bundled copy is
+			// sufficient until Connect verifies it against the manifest.
+			if isPortableBuild() && (f == "wintun.dll" || f == "WinDivert.dll" || f == "WinDivert64.sys") {
+				if bundled, err := os.Stat(filepath.Join(g.dllDir, f)); err == nil && bundled.Mode().IsRegular() {
+					continue
+				}
+			}
 			info.Missing = append(info.Missing, f)
 		}
 	}

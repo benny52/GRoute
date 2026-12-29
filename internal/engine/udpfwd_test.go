@@ -27,7 +27,7 @@ func TestUDPForwarder(t *testing.T) {
 	}()
 	got := make(chan []byte, 4)
 	f := &udpForwarder{
-		listen: func(v6 bool) (*net.UDPConn, error) {
+		listen: func(v6 bool, index uint32) (*net.UDPConn, error) {
 			return net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
 		},
 		deliver: func(pkt []byte) { got <- pkt },
@@ -37,20 +37,24 @@ func TestUDPForwarder(t *testing.T) {
 	app := netip.MustParseAddrPort("198.18.0.1:5000")
 	dst := echo.LocalAddr().(*net.UDPAddr).AddrPort()
 	p, _ := packet.Parse(packet.BuildUDP(app, dst, []byte("hi")))
-	f.send(&p)
-	f.send(&p)
-	for range 2 {
+	// UDP can lose a datagram even on loopback. Resend on a short timeout;
+	// two valid replies still have to reach the original application socket.
+	deadline := time.After(3 * time.Second)
+	for received := 0; received < 2; {
+		f.send(&p)
 		select {
 		case b := <-got:
 			r, err := packet.Parse(b)
 			if err != nil || r.Src() != dst || r.Dst() != app || string(r.Payload()) != "re:hi" || !r.VerifyChecksums() {
 				t.Fatalf("%v %v -> %v %q", err, r.Src(), r.Dst(), r.Payload())
 			}
-		case <-time.After(3 * time.Second):
+			received++
+		case <-time.After(100 * time.Millisecond):
+		case <-deadline:
 			t.Fatal("no reply")
 		}
 	}
-	if f.len() != 1 || f.Sent.Load() != 2 || f.Recv.Load() != 2 {
+	if f.len() != 1 || f.Sent.Load() < 2 || f.Recv.Load() < 2 {
 		t.Fatalf("socks %d sent %d recv %d", f.len(), f.Sent.Load(), f.Recv.Load())
 	}
 	// Not DNS only: kept past the DNS idle time, closed past the idle one.

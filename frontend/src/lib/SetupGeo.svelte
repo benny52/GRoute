@@ -94,10 +94,16 @@
       {#each plan.files as file}
         {@const value = progress[file === 'geosite.dat' ? 0 : 1]}
         <div class="file">
-          <label><span>{file === 'geosite.dat' ? 'Сайты' : 'IP-адреса'} · {file}</span>
-            <progress aria-label={file} max="1" value={value > 0 ? value : undefined}></progress>
-          </label>
-          {#if value > 0}<span>{Math.round(value * 100)} %</span>{/if}
+          <span>{file === 'geosite.dat' ? 'Сайты' : 'IP-адреса'} · {file}</span>
+          <span class="percent">{value > 0 ? Math.round(value * 100) + ' %' : ''}</span>
+          <div class="track" role="progressbar" aria-label={file} aria-valuemin={0} aria-valuemax={100}
+            aria-valuenow={value > 0 ? Math.round(value * 100) : undefined}>
+            {#if value > 0}
+              <span class="fill" style:transform={'scaleX(' + Math.min(value, 1) + ')'}></span>
+            {:else}
+              <span class="waiting"></span>
+            {/if}
+          </div>
         </div>
       {/each}
     {:else}
@@ -109,8 +115,13 @@
 {/if}
 
 <style>
-  .file { display: flex; align-items: center; gap: 12px; margin-block: 12px; }
-  .file label { flex: 1; min-width: 0; }
-  progress { display: block; width: 100%; height: 8px; margin-top: 6px; accent-color: var(--accent); }
+  .file { display: grid; grid-template-columns: 1fr auto; gap: 6px 12px; margin-block: 12px; }
+  .percent { font-variant-numeric: tabular-nums; }
+  .track { grid-column: 1 / -1; height: 8px; border-radius: 4px; background: var(--border); overflow: hidden; }
+  .track span { display: block; height: 100%; background: var(--accent); border-radius: inherit; }
+  .fill { transform-origin: left; transition: transform 650ms linear; }
+  .waiting { width: 30%; animation: glide 2.4s ease-in-out infinite alternate; }
+  @keyframes glide { to { transform: translateX(233.333%); } }
+  @media (prefers-reduced-motion: reduce) { .fill { transition: none; } .waiting { animation: none; opacity: 0.6; } }
   ul { max-height: 32vh; overflow: auto; padding-inline-start: 22px; overflow-wrap: anywhere; }
 </style>

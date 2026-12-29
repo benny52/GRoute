@@ -248,9 +248,8 @@
   <Backup />
 
   <section class="card">
-    <h2><Icon name="download" size={17} /> {ui.portable ? 'Обновления ядер' : 'Обновления'}</h2>
+    <h2><Icon name="download" size={17} /> Обновления</h2>
     {#if updates}
-      {#if !ui.portable}
         <div class="kv">
           <span class="muted">GRoute</span>
           <span>
@@ -266,23 +265,18 @@
           </span>
           {#if updates.appError}<span></span><span class="err">{hide(updates.appError)}</span>{/if}
         </div>
-      {/if}
       <CoreUpdates {updates} {onupdates} installHysteria={installCore} hysteriaInstalling={coreInstalling}
         needsAdmin={info ? !!info.canRestartAsAdmin : undefined} online={!offline} />
-      {#if !ui.portable}
         <div class="opts">
           <label class="check"><input type="radio" name="upd" value="auto" checked={updateMode === 'auto'} disabled={!prefsLoaded} onchange={(e) => settle(e, () => savePrefs({ updateCheck: 'auto' }), () => updateMode)} /> Проверять автоматически</label>
           <span class="muted">При запуске и раз в 12 часов. Устанавливается только после вашего подтверждения.</span>
           <label class="check"><input type="radio" name="upd" value="manual" checked={updateMode === 'manual'} disabled={!prefsLoaded} onchange={(e) => settle(e, () => savePrefs({ updateCheck: 'manual' }), () => updateMode)} /> Только вручную</label>
           <span class="muted">По кнопке «Проверить обновления».</span>
-          <label for="chan">Канал</label>
-          <select id="chan" disabled title="Канал Beta появится позже"><option>Stable</option></select>
         </div>
         <p class="muted small">
-          Обновления берутся из GitHub Releases ({updates.repo || 'не задан'}; ядро — apernet/hysteria) и проверяются по SHA256.
-          GRoute устанавливает новую версию отдельной программой после выхода и возвращает прежнюю, если новая не запустилась.
+          {#if ui.portable}Обновления GRoute берутся из стабильных выпусков benny52/GRoute для ветки main.{:else}Источник выпусков клиента — {updates.repo || 'не задан'}.{/if}
+          Перед установкой GRoute проверяет SHA-256 архива.
         </p>
-      {/if}
     {/if}
   </section>
 
@@ -342,6 +336,16 @@
   {#if ui.expert && !ui.portable}<CLISettings />{/if}
 
   {#if routing}
+    {#if !ui.mac && ui.expert}
+      <section class="card">
+        <h2><Icon name="globe" size={17} /> Виртуальный адаптер TUN</h2>
+        <label>MTU, байт
+          <input type="number" min="1280" max="65535" step="1" value={routing.tunMTU || 1500}
+            onchange={(e) => { if (e.currentTarget.reportValidity()) saveRouting({ tunMTU: e.currentTarget.valueAsNumber || 0 }); }} />
+        </label>
+        <p class="muted small">По умолчанию 1500. Размер пакета применяется при подключении в режиме TUN.</p>
+      </section>
+    {/if}
     <section class="card">
       <h2><Icon name="shield" size={17} /> Kill Switch — защита при сбое</h2>
       <label class="check"><input type="checkbox" checked={routing.killSwitch ?? false} disabled={!info || info.canRestartAsAdmin} onchange={(e) => settle(e, (el) => saveRouting({ killSwitch: el.checked }), () => routing?.killSwitch ?? false)} />
@@ -454,7 +458,7 @@
   {#if info}
     {#if info.missing.length}
       <div class="note error">
-        Нет файлов: {info.missing.join(', ')}. GRoute скачает их при следующем запуске (нужен интернет) или возьмёт из полного архива GRoute.
+        Отсутствуют файлы: {info.missing.join(', ')}. Восстановите их из полного архива вашей версии GRoute.
       </div>
     {/if}
 

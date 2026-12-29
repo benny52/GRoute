@@ -98,6 +98,9 @@
   let updates = $state<Updates | null>(null);
   let notice = $state('');
   let showUpdate = $state(false);
+  let resumedVersion = $state('');
+  let offerRouting = $state(false);
+  let restoringVPN = $state(false);
   let coreLater = $state(false);
 
   function go(id: string) {
@@ -168,10 +171,37 @@
   async function refreshUpdates() {
     try {
       const u = await api.Updates();
-      // Offer a HyRoute update once per run unless postponed ("Позже").
-      if (u.app && !u.appSkipped && (!updates?.app || updates.app.version !== u.app.version)) showUpdate = true;
       updates = u;
     } catch {}
+  }
+
+  async function resumeConfirmedUpdate() {
+    try {
+      const version = await api.ResumeAppUpdate();
+      if (!version) return;
+      const result = await api.CheckUpdates();
+      updates = result;
+      if (result.app?.version !== version) {
+        actionError = result.appError || 'Предложение обновления изменилось. Проверьте обновления в настройках.';
+        return;
+      }
+      resumedVersion = version;
+      showUpdate = true;
+    } catch (e) {
+      actionError = errText(e);
+    }
+  }
+
+  async function restoreUpdateVPN() {
+    restoringVPN = true;
+    try {
+      await api.RestoreUpdateVPN();
+      offerRouting = false;
+    } catch (e) {
+      actionError = errText(e);
+    } finally {
+      restoringVPN = false;
+    }
   }
 
   onMount(() => {
@@ -179,6 +209,10 @@
       ui.mac = p === 'macos';
       ui.installed = p === 'windows-groute-installed';
       ui.portable = p === 'windows-portable' || ui.installed;
+      if (ui.portable) {
+        void resumeConfirmedUpdate();
+        api.CanRestoreUpdateVPN().then(offer => (offerRouting = offer)).catch(() => {});
+      }
     }).catch(() => {});
     applyTheme();
     refresh();
@@ -370,6 +404,19 @@
           <button onclick={ksRelease}>Открыть интернет</button>
         </div>
       {/if}
+      {#if page === 'home' && updates?.app && !updates.appSkipped}
+        <div class="note info row">
+          <Icon name="download" size={16} />
+          <span class="grow">Доступна новая версия GRoute. У вас {updates.current}.</span>
+          <button class="primary" onclick={() => (showUpdate = true)}>Обновить до {updates.app.version.replace(/^v/, '')}</button>
+        </div>
+      {/if}
+      {#if offerRouting && !online}
+        <div class="note info row">
+          <span class="grow">Перед обновлением VPN был подключён. Для восстановления соединения потребуются права администратора.</span>
+          <button class="primary" disabled={restoringVPN} onclick={restoreUpdateVPN}>Восстановить VPN</button>
+        </div>
+      {/if}
       {#if !ui.portable && updates?.coreUpdate && !coreLater}
         <div class="note info row">
           <Icon name="download" size={16} />
@@ -452,7 +499,7 @@
 {:else if setup}
   <Setup {go} {savedBeforeSetup} onclose={() => (setup = false)} />
 {:else if showUpdate && updates?.app}
-  <UpdateDialog {updates} onclose={() => (showUpdate = false)} onchange={refreshUpdates} />
+  <UpdateDialog {updates} resume={resumedVersion} onclose={() => { showUpdate = false; resumedVersion = ''; }} onchange={refreshUpdates} />
 {/if}
 
 <style>

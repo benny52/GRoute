@@ -12,6 +12,8 @@ import (
 
 func prepare(Config) {}
 
+func configureCapture(*engine.Config, Config) {}
+
 // relayHooks opens the TUN device: the relay listens on its address only
 // (nothing outside the Mac reaches it) and dials Direct from the physical
 // interface.

@@ -60,6 +60,12 @@ func main() {
 	updError := flag.String("update-error", "", "set by hyroute-updater: why")
 	waitPID := flag.Uint("wait-pid", 0, "wait for the previous instance to exit before restarting")
 	resumeDPI := flag.String("resume-dpi", "", "resume the DPI page for the original Windows user")
+	selectTUN := flag.Bool("select-tun", false, "select TUN after the same Windows user's elevation")
+	resumeRouting := flag.Bool("resume-routing", false, "reconnect after the same user's approved elevation")
+	resumeUpdate := flag.String("resume-app-update", "", "resume the confirmed GRoute release after elevation")
+	offerRouting := flag.Bool("resume-routing-offer", false, "offer to reconnect after a portable update")
+	checkRecovery := flag.Bool("check-update-recovery", false, "check the portable update journal with ordinary rights")
+	recoveryWait := flag.Uint64("recovery-wait", 0, "inherited wait handle for unelevated update recovery")
 	resumeUser := flag.String("resume-user", "", "resume the original Windows user's GRoute after elevation")
 	movedFrom := flag.String("moved-from", "", "set after a move to Program Files: the old folder")
 	reconnect := flag.Bool("reconnect", false, "set by hyroute-updater (then report healthy) and after a move to Program Files: connect again")
@@ -95,6 +101,7 @@ func main() {
 		fatalBox(err)
 	}
 	if portable {
+		update.UseGRoute()
 		killswitch.UseGRouteNames()
 		autostart.UseGRouteNames()
 	}
@@ -103,6 +110,12 @@ func main() {
 		if !portable || !elevated || *waitPID == 0 || err != nil || user.User.Sid.String() != *resumeUser {
 			fatalBox(errors.New("для доступа к настройкам и Kill Switch GRoute нужны права администратора той же учётной записи Windows. Откройте GRoute снова под исходной учётной записью"))
 		}
+	}
+	if *selectTUN && *resumeUser == "" {
+		fatalBox(errors.New("выбор TUN требует перезапуска из главного окна GRoute"))
+	}
+	if (*resumeRouting || *resumeUpdate != "") && *resumeUser == "" {
+		fatalBox(errors.New("продолжение требует перезапуска из GRoute от той же учётной записи"))
 	}
 	if *resumeDPI != "" {
 		user, err := windows.GetCurrentProcessToken().GetTokenUser()
@@ -117,9 +130,9 @@ func main() {
 	// Started at sign-in by the kill switch check: without a block to show
 	// HyRoute ends here, before anything with an effect (the instance
 	// claim would bring a running copy's window up).
-	if portable && (*atLogon || *updEvent != "" || *updFrom != "" || *updFailed != "" || *movedFrom != "" || (*waitPID != 0 && !elevated && !runningInstalledGRoute()) || *reconnect) {
-		// Neither HyRoute's scheduled tasks nor its updater are entry
-		// points to the portable client. Never apply a restore on startup.
+	if portable && (*atLogon || *movedFrom != "" || (*waitPID != 0 && !elevated && !runningInstalledGRoute() && !*checkRecovery) ||
+		(*reconnect && (!elevated || (*updEvent == "" && *updFailed == ""))) ||
+		(*updEvent != "" && !strings.HasPrefix(*updEvent, grouteUpdateEventPrefix))) {
 		return
 	}
 	if *ksCheck && !killSwitchCheckAllowed(portable, installedGRoute(exe), elevated, protectedLocation(filepath.Dir(exe))) {
@@ -132,6 +145,17 @@ func main() {
 	// or UAC restart, otherwise this one would only show its predecessor.
 	if *waitPID != 0 {
 		waitProcess(uint32(*waitPID))
+	}
+	if *recoveryWait != 0 {
+		if !portable || elevated {
+			return
+		}
+		h := windows.Handle(*recoveryWait)
+		r, err := windows.WaitForSingleObject(h, windows.INFINITE)
+		windows.CloseHandle(h)
+		if err != nil || r != windows.WAIT_OBJECT_0 {
+			return
+		}
 	}
 	// A second start only brings the running copy's window up: nothing
 	// below may run twice. The instance mutex belongs to this thread.
@@ -161,8 +185,10 @@ func main() {
 	if !portable {
 		update.CleanAside(dir)
 		if *updEvent == "" {
-			recoverInterruptedUpdate(exe, *atLogon)
+			recoverInterruptedUpdate(exe, *atLogon, core.DefaultDir(update.JournalName), true)
 		}
+	} else if *updEvent == "" {
+		recoverGRouteUpdate(exe, paths, elevated)
 	}
 	// From a folder programs without administrator rights may write, the
 	// file is pinned before anything else runs: this process starts it
@@ -195,6 +221,18 @@ func main() {
 	}
 	var staged runtimefiles.Result
 	files, err := runtimefiles.FromDeps(buildfiles.Deps)
+	var divertFiles []runtimefiles.File
+	if portable {
+		var cores []runtimefiles.File
+		for _, file := range files {
+			if file.Name == "WinDivert.dll" || file.Name == "WinDivert64.sys" {
+				divertFiles = append(divertFiles, file)
+			} else {
+				cores = append(cores, file)
+			}
+		}
+		files = cores
+	}
 	if err == nil {
 		dlCtx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 		get := runtimefiles.HTTPGetter(dlCtx, &http.Client{Timeout: 4 * time.Minute}, "HyRoute/"+version)
@@ -236,6 +274,21 @@ func main() {
 				return nil, fmt.Errorf("копия %s изменилась после запуска HyRoute (повреждена или подменена): перезапустите HyRoute, он скопирует её заново", mm.Path)
 			}
 			return nil, fmt.Errorf("копии hysteria.exe, xray.exe и WinDivert не прочитаны: %w", err)
+		}
+		capture := divertFiles
+		if cfg.Settings.TUNEnabled() {
+			var err error
+			capture, err = runtimefiles.WintunFromDeps(buildfiles.Deps)
+			if err != nil {
+				return nil, err
+			}
+		}
+		if len(capture) != 0 {
+			driverDir, _, err := stageRuntime(dir, runtimeDir, capture, nil, protect)
+			if err != nil {
+				return nil, err
+			}
+			cfg.CaptureDir = driverDir
 		}
 		s, err := session.Start(cfg)
 		if err != nil {
@@ -348,8 +401,14 @@ func main() {
 		}
 	}
 	ctl.ProxyFirewall = func(tcp, udp []int) error { return fwrule.SetProxyPorts(exe, tcp, udp) }
-	ctl.Updater = &app.Updater{Core: coreMgr, Xray: xrayMgr, Client: coreMgr.Client, CoresOnly: portable, RequiresAdmin: portable && !elevated}
+	ctl.Updater = &app.Updater{Core: coreMgr, Xray: xrayMgr, Client: coreMgr.Client, RequiresAdmin: portable && !elevated}
 	if portable {
+		ctl.Updater.Repo = update.GRouteRepo
+		ctl.Updater.Dir = filepath.Join(paths.components, "updates")
+		ctl.Updater.UserStage = !elevated
+		if *updEvent == "" && *updFailed == "" && *resumeUpdate == "" && !update.UpdaterRunning() {
+			pruneClientUpdates(paths.components, version, elevated)
+		}
 		// Only run --version on the verified helper. Failure to stage AWG
 		// must leave Xray and Hysteria usable.
 		bundled, stageErr := ctl.Base.AWG()
@@ -373,6 +432,11 @@ func main() {
 		return killSwitchApps(exe, coreMgr, xrayMgr, ctl.Updater.AWG)
 	}}
 	ctl.InitKillSwitch()
+	if *selectTUN && loadErr == nil {
+		if err := ctl.SetWindowsTUN(true); err != nil {
+			messageBox("GRoute", err.Error())
+		}
+	}
 	blocked := ctl.Status().KillSwitch == "blocking"
 	if *ksCheck {
 		ctl.Log.Info("started at sign-in by the kill switch check: a block from before closes the internet")
@@ -389,6 +453,8 @@ func main() {
 	defer endLife()
 	gui := &GUI{ctl: ctl, dataDir: dataDir, dllDir: dir, runtimeDir: runtimeDir, core: coreMgr, updateEvent: *updEvent,
 		life: life, quitCh: make(chan struct{})}
+	gui.resumeUpdate = *resumeUpdate
+	gui.offerRouting.Store(*offerRouting && !elevated)
 	gui.win = &winHost{g: gui, exe: exe}
 	gui.panel = &winHost{g: gui, exe: exe, panel: true}
 	gui.cli = cs
@@ -411,11 +477,11 @@ func main() {
 	if !portable {
 		ctl.StartZapret()
 		go ctl.RunScheduler(schedCtx)
-		go ctl.RunUpdateChecks(schedCtx)
 		go ctl.RunGeoUpdates(schedCtx)
 	} else if !ctl.ZapretResume {
 		ctl.StartSavedZapret()
 	}
+	go ctl.RunUpdateChecks(schedCtx)
 	go gui.syncKillSwitchCheck()
 	go ctl.RunStats(schedCtx) // stats
 
@@ -423,7 +489,7 @@ func main() {
 	// rollback or a move restores the state before it (--reconnect: it was
 	// connected), a normal start lets the network rules or «Подключаться
 	// при запуске» decide.
-	plan := planStart(*updEvent, *updFailed, *movedFrom, *reconnect)
+	plan := planStart(*updEvent, *updFailed, *movedFrom, *reconnect || *resumeRouting)
 	gui.connUp.Store(plan.connUp)
 	restore := map[string]func(){"update": gui.reconnectAfterUpdate, "rollback": gui.reconnectAfterRollback, "move": gui.reconnectAfterMove}[plan.restore]
 	if restore != nil {
@@ -445,7 +511,7 @@ func main() {
 		gui.notice = "Обновление не установлено: " + *updError + ". Работает прежняя версия " + version + "."
 		ctl.Log.Error("update failed, previous version restored", "target", *updFailed, "reason", *updError)
 	case *updFrom != "":
-		gui.notice = "HyRoute обновлён: " + *updFrom + " → " + version + "."
+		gui.notice = "GRoute обновлён: " + *updFrom + " → " + version + "."
 		ctl.Log.Info("updated", "from", *updFrom, "to", version)
 	}
 	// Started by the sign-in task: in the tray, or minimized without it.
@@ -622,9 +688,8 @@ func cleanUpdates(dir string) {
 // normal process can create that folder first: a journal another account
 // could have written is ignored, and only this program's own folder is
 // ever touched or started from.
-func recoverInterruptedUpdate(exe string, atLogon bool) {
-	jp := core.DefaultDir(update.JournalName)
-	if core.CheckOwner(filepath.Dir(jp)) != nil || core.CheckOwner(jp) != nil {
+func recoverInterruptedUpdate(exe string, atLogon bool, jp string, protected bool) {
+	if protected && (core.CheckOwner(filepath.Dir(jp)) != nil || core.CheckOwner(jp) != nil) {
 		return // no journal, or one another account may have written
 	}
 	j, err := update.ReadJournal(jp)
@@ -636,21 +701,27 @@ func recoverInterruptedUpdate(exe string, atLogon bool) {
 		return // the updater is still working on it
 	}
 	if err := j.Undo(jp); err != nil {
-		messageBox("HyRoute", "Обновление до "+j.To+" было прервано, и прежнюю версию не удалось вернуть полностью: "+err.Error()+
-			". Скачайте HyRoute заново.")
+		messageBox("GRoute", "Обновление до "+j.To+" было прервано, и прежнюю версию не удалось вернуть полностью: "+err.Error())
 		os.Exit(1)
 	}
 	args := []string{"--update-failed", j.To,
 		"--update-error", "обновление было прервано (например, выключилось питание), прежняя версия восстановлена"}
 	if j.Reconnect {
 		// Connected before the update: as after the updater's own rollback.
-		args = append(args, "--reconnect")
+		if isPortableBuild() && !windows.GetCurrentProcessToken().IsElevated() {
+			args = append(args, "--resume-routing-offer")
+		} else {
+			args = append(args, "--reconnect")
+		}
 	}
 	if atLogon {
 		args = append(args, "--autostart")
 	}
+	if isPortableBuild() {
+		args = append(args, "--wait-pid", fmt.Sprint(os.Getpid()), "--check-update-recovery")
+	}
 	if err := exec.Command(filepath.Join(dir, j.ExeName()), args...).Start(); err != nil {
-		messageBox("HyRoute", "Прерванное обновление до "+j.To+" отменено, но HyRoute не запустился: "+err.Error()+". Запустите HyRoute снова.")
+		messageBox("GRoute", "Предыдущая версия восстановлена. Запустите её вручную: "+err.Error())
 	}
 	os.Exit(0)
 }

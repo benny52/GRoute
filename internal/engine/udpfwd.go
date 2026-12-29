@@ -19,7 +19,9 @@ import (
 type udpForwarder struct {
 	// listen opens a socket on the physical interface for an IPv4 or IPv6
 	// application socket.
-	listen func(v6 bool) (*net.UDPConn, error)
+	listen func(v6 bool, index uint32) (*net.UDPConn, error)
+	// resolve selects the non-TUN route for this destination (Windows).
+	resolve func(netip.Addr) (uint32, error)
 	// deliver writes a packet into the TUN device.
 	deliver func(pkt []byte)
 	log     *slog.Logger
@@ -28,13 +30,19 @@ type udpForwarder struct {
 	max     int           // sockets; default 4096
 
 	mu     sync.Mutex
-	socks  map[netip.AddrPort]*fwdSock
+	socks  map[fwdKey]*fwdSock
 	closed bool
 
 	Sent, Recv, Dropped atomic.Int64
 }
 
+type fwdKey struct {
+	app   netip.AddrPort
+	index uint32
+}
+
 type fwdSock struct {
+	index   uint32
 	conn    *net.UDPConn
 	app     netip.AddrPort
 	last    atomic.Int64 // unix nanos
@@ -59,7 +67,16 @@ func (f *udpForwarder) init() {
 // send forwards one datagram of the application (a parsed UDP packet).
 func (f *udpForwarder) send(p *packet.Packet) {
 	app, dst := p.Src(), p.Dst()
-	s := f.sock(app)
+	var index uint32
+	if f.resolve != nil {
+		var err error
+		index, err = f.resolve(dst.Addr())
+		if err != nil {
+			f.Dropped.Add(1)
+			return
+		}
+	}
+	s := f.sock(fwdKey{app, index})
 	if s == nil {
 		f.Dropped.Add(1)
 		return
@@ -75,7 +92,7 @@ func (f *udpForwarder) send(p *packet.Packet) {
 	f.Sent.Add(1)
 }
 
-func (f *udpForwarder) sock(app netip.AddrPort) *fwdSock {
+func (f *udpForwarder) sock(key fwdKey) *fwdSock {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.closed {
@@ -83,23 +100,23 @@ func (f *udpForwarder) sock(app netip.AddrPort) *fwdSock {
 	}
 	if f.socks == nil {
 		f.init()
-		f.socks = map[netip.AddrPort]*fwdSock{}
+		f.socks = map[fwdKey]*fwdSock{}
 	}
-	if s := f.socks[app]; s != nil {
+	if s := f.socks[key]; s != nil {
 		return s
 	}
 	if len(f.socks) >= f.max {
 		return nil
 	}
-	c, err := f.listen(!app.Addr().Is4())
+	c, err := f.listen(!key.app.Addr().Is4(), key.index)
 	if err != nil {
 		f.log.Debug("direct UDP socket not opened", "err", err)
 		return nil
 	}
-	s := &fwdSock{conn: c, app: app}
+	s := &fwdSock{conn: c, app: key.app, index: key.index}
 	s.onlyDNS.Store(true)
 	s.last.Store(time.Now().UnixNano())
-	f.socks[app] = s
+	f.socks[key] = s
 	go f.read(s)
 	return s
 }
@@ -124,8 +141,9 @@ func (f *udpForwarder) read(s *fwdSock) {
 
 func (f *udpForwarder) remove(s *fwdSock) {
 	f.mu.Lock()
-	if f.socks[s.app] == s {
-		delete(f.socks, s.app)
+	key := fwdKey{s.app, s.index}
+	if f.socks[key] == s {
+		delete(f.socks, key)
 	}
 	f.mu.Unlock()
 	s.conn.Close()

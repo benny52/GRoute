@@ -8,9 +8,15 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 
 	"golang.org/x/sys/windows"
 )
+
+func isReparse(fi os.FileInfo) bool {
+	attr, ok := fi.Sys().(*syscall.Win32FileAttributeData)
+	return !ok || attr.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0
+}
 
 // PinFile keeps the file at path and every folder above it in place until
 // release: they are held open without FILE_SHARE_DELETE (the file also

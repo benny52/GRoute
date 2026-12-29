@@ -46,32 +46,33 @@ try {
         Copy-Item $f $dest -Force
     }
 
-    # --- WinDivert ---
-    $w = $deps.windivert
-    $need = $false
-    foreach ($p in $w.files.PSObject.Properties) {
-        $d = Join-Path $bin (Split-Path $p.Name -Leaf)
-        if (-not (Test-Path $d) -or ((Get-Sha256 $d) -ne $p.Value)) { $need = $true }
-    }
-    if (-not $need) {
-        Write-Host "WinDivert $($w.version): already present"
-    } else {
-        Write-Host "WinDivert $($w.version): downloading"
-        $zip = Join-Path $tmp 'windivert.zip'
-        Invoke-WebRequest -UseBasicParsing $w.url -OutFile $zip
-        Assert-Hash $zip $w.sha256 'WinDivert zip'
-        Add-Type -AssemblyName System.IO.Compression.FileSystem
-        $archive = [IO.Compression.ZipFile]::OpenRead($zip)
-        try {
-            foreach ($p in $w.files.PSObject.Properties) {
-                $entry = $archive.GetEntry($p.Name)
-                if (-not $entry) { throw "zip has no $($p.Name)" }
-                $out = Join-Path $tmp (Split-Path $p.Name -Leaf)
-                [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $out, $true)
-                Assert-Hash $out $p.Value (Split-Path $p.Name -Leaf)
-                Copy-Item $out (Join-Path $bin (Split-Path $p.Name -Leaf)) -Force
-            }
-        } finally { $archive.Dispose() }
+    # Windows capture drivers
+    foreach ($w in $deps.windivert, $deps.wintun) {
+        $need = $false
+        foreach ($p in $w.files.PSObject.Properties) {
+            $d = Join-Path $bin (Split-Path $p.Name -Leaf)
+            if (-not (Test-Path $d) -or ((Get-Sha256 $d) -ne $p.Value)) { $need = $true }
+        }
+        if (-not $need) {
+            Write-Host "$($w.url): already present"
+        } else {
+            Write-Host "$($w.url): downloading"
+            $zip = Join-Path $tmp 'capture-driver.zip'
+            Invoke-WebRequest -UseBasicParsing $w.url -OutFile $zip
+            Assert-Hash $zip $w.sha256 'capture driver zip'
+            Add-Type -AssemblyName System.IO.Compression.FileSystem
+            $archive = [IO.Compression.ZipFile]::OpenRead($zip)
+            try {
+                foreach ($p in $w.files.PSObject.Properties) {
+                    $entry = $archive.GetEntry($p.Name)
+                    if (-not $entry) { throw "zip has no $($p.Name)" }
+                    $out = Join-Path $tmp (Split-Path $p.Name -Leaf)
+                    [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $out, $true)
+                    Assert-Hash $out $p.Value (Split-Path $p.Name -Leaf)
+                    Copy-Item $out (Join-Path $bin (Split-Path $p.Name -Leaf)) -Force
+                }
+            } finally { $archive.Dispose() }
+        }
     }
     # --- Xray (VLESS servers) ---
     $x = $deps.xray

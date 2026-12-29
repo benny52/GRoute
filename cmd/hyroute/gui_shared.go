@@ -361,6 +361,8 @@ func (g *GUI) RollbackAWG() error { return g.ctl.RollbackAWG() }
 
 func (g *GUI) DownloadAppUpdate() error { return g.ctl.DownloadAppUpdate() }
 
+func (g *GUI) DownloadAppVersion(version string) error { return g.ctl.DownloadAppVersion(version) }
+
 func (g *GUI) SkipAppVersion(v string) error { return g.ctl.SkipAppVersion(v) }
 
 type SystemInfo struct {

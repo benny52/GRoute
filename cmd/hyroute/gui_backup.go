@@ -23,7 +23,7 @@ import (
 // store.WriteUserFile / ReadUserFile, as the user could without elevation.
 
 var backupFilters = []runtime.FileFilter{
-	{DisplayName: "Резервная копия (*.hyroute-backup)", Pattern: "*" + backup.Ext},
+	{DisplayName: "Резервная копия GRoute (*" + backup.Ext + ")", Pattern: "*" + backup.Ext},
 }
 
 func (g *GUI) BackupContents(secrets bool) []app.BackupSectionInfo {
@@ -41,11 +41,8 @@ func backupSaveOptions(dir string, folderErr error, now time.Time) runtime.SaveD
 	options := runtime.SaveDialogOptions{
 		Title:            "Сохранить резервную копию",
 		DefaultDirectory: dir,
-		DefaultFilename:  "HyRoute-" + now.Format("2006-01-02") + backup.Ext,
+		DefaultFilename:  "GRoute-" + now.Format("2006-01-02_15-04-05.000") + backup.Ext,
 		Filters:          backupFilters,
-	}
-	if dir != "" || folderErr != nil {
-		options.DefaultFilename = "GRoute-" + now.Format("2006-01-02_15-04-05.000") + backup.Ext
 	}
 	if folderErr != nil {
 		options.Title = "Папка Backup недоступна. Выберите, где сохранить резервную копию"
@@ -90,7 +87,7 @@ func (g *GUI) OpenBackup() (app.BackupOpened, error) {
 		Title:            "Выберите резервную копию",
 		DefaultDirectory: dir,
 		Filters: []runtime.FileFilter{
-			{DisplayName: "Резервная копия (*.hyroute-backup, *.hyroute)", Pattern: "*" + backup.Ext + ";*" + backup.LegacyExt},
+			{DisplayName: "Резервные копии", Pattern: "*" + backup.Ext + ";*" + backup.PriorExt + ";*" + backup.LegacyExt},
 			{DisplayName: "Все файлы (*.*)", Pattern: "*.*"},
 		},
 	})

@@ -204,6 +204,19 @@
     busy = false;
   }
 
+  async function setTun(enabled: boolean) {
+    busy = true;
+    error = '';
+    try {
+      await api.SetWindowsTUN(enabled);
+    } catch (e) {
+      error = errText(e);
+    } finally {
+      await loadSettings();
+      busy = false;
+    }
+  }
+
   async function unblock() {
     error = '';
     try {
@@ -348,6 +361,12 @@
       {#if online && since > 0}<p class="faint small">Работает {fmtDuration(since * 1e6)}{st?.killSwitch === 'armed' ? ' · kill switch включён' : ''}</p>{/if}
       {#if online && st?.tunnels.length}
         <div class="vpn-speed"><span>Общая скорость VPN</span> {@render speedLine(speeds?.total)}</div>
+      {/if}
+      {#if !ui.mac && settings}
+        <label class="check" title="Виртуальный сетевой адаптер Windows. При смене режима GRoute переподключит активный профиль.">
+          <input type="checkbox" checked={!!settings.windowsTUN} disabled={busy || !sys || st?.state === 'starting'}
+            onchange={(e) => settle(e, (el) => setTun(el.checked), () => !!settings?.windowsTUN)} /> Режим TUN
+        </label>
       {/if}
       {#if error}<div class="note error">{hide(error)}</div>{/if}
       {#if !online && sys?.canRestartAsAdmin && ui.profiles.length}

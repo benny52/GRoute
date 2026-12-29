@@ -32,6 +32,8 @@ export interface Rule {
 }
 
 export interface Settings {
+  windowsTUN?: boolean;
+  tunMTU?: number;
   defaultAction: Action;
   defaultProfile?: string; // a server or group ID ('' = the main target)
   defaultFallback?: string[];
@@ -95,6 +97,7 @@ export interface VLESSSettings {
   mode?: string;
   extra?: string;
   seed?: string;
+  tcpFragment?: { packets: string; length: string; interval: string };
 }
 
 export interface ProfileSummary {
@@ -725,6 +728,11 @@ interface GUI {
   InstallAWG(): Promise<void>;
   RollbackAWG(): Promise<void>;
   DownloadAppUpdate(): Promise<void>;
+  DownloadAppVersion(version: string): Promise<void>;
+  ApproveAppUpdate(version: string): Promise<boolean>;
+  ResumeAppUpdate(): Promise<string>;
+  CanRestoreUpdateVPN(): Promise<boolean>;
+  RestoreUpdateVPN(): Promise<void>;
   ApplyAppUpdate(): Promise<void>;
   SkipAppVersion(v: string): Promise<void>;
   StartupNotice(): Promise<string>;
@@ -989,6 +997,7 @@ export interface RulesTextView {
 // The engine options: the part of Settings outside the rules, saved on its
 // own («Настройки»), so it never writes back an old copy of the rules.
 export interface EngineOptions {
+  tunMTU?: number;
   blockQUIC?: boolean;
   blockIPv6Tunnel?: boolean;
   preferRemoteDNS?: boolean;
@@ -1000,7 +1009,7 @@ export interface EngineOptions {
 // optionsOf picks the six engine options of s.
 export function optionsOf(s: Settings): EngineOptions {
   const { blockQUIC, blockIPv6Tunnel, preferRemoteDNS, exactWebDomains, sniffTimeoutMs, killSwitch } = s;
-  return { blockQUIC, blockIPv6Tunnel, preferRemoteDNS, exactWebDomains, sniffTimeoutMs, killSwitch };
+  return { blockQUIC, blockIPv6Tunnel, preferRemoteDNS, exactWebDomains, sniffTimeoutMs, killSwitch, tunMTU: s.tunMTU };
 }
 
 // guardOf is the revision a copy of the settings (or of the rules text)
@@ -1019,6 +1028,7 @@ export function isStale(e: unknown): boolean {
 
 interface GUI {
   SaveEngineOptions(o: EngineOptions): Promise<SaveResult>;
+  SetWindowsTUN(enabled: boolean): Promise<void>;
 }
 
 // ==== groups ====
@@ -1031,6 +1041,7 @@ export interface Group {
   strategy: Strategy;
   members: string[]; // server IDs, ordered
   subs?: string[]; // subscription IDs: every server of each is a member too (after members)
+  excluded?: string[]; // servers omitted from the followed subscriptions
   revert?: boolean; // failover
   toleranceMs?: number; // latency (0/undefined = 50)
   switchAfterErrors?: number; // 0/undefined = off, 2..20
@@ -1840,7 +1851,7 @@ export function newRuleID(): string {
 
 // ==== backup ====
 
-// «Резервная копия»: one .hyroute-backup file (HyRoute 1.2.0's .hyroute
+// «Резервная копия»: one .groute-backup file (HyRoute 1.2.0's .hyroute
 // files are read too). Texts come from Go; the page masks them in Privacy
 // mode (hideMsg, hideFile, hidePath, hidePaths in state.svelte.ts).
 export interface BackupAppearance {

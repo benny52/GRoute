@@ -570,6 +570,23 @@ func TestPlanRulesAndSettings(t *testing.T) {
 	}
 }
 
+func TestPlanWindowsTUNChanges(t *testing.T) {
+	cur := baseState()
+	eng := map[string]json.RawMessage{"windowsTUN": json.RawMessage("true"), "tunMTU": json.RawMessage("1400")}
+	choice := map[string]string{"settings": "replace"}
+	pl := plan(cur, payload(false).put("settings", bkSettings{Engine: eng}).p, choice)
+	tx := texts(pl)
+	if pl.err != "" || !strings.Contains(tx, "TUN в Windows: выключен → включён.") ||
+		!strings.Contains(tx, "MTU интерфейса TUN: 1500 → 1400.") {
+		t.Fatalf("restore preview did not describe the effective changes: %v\n%s", pl.err, tx)
+	}
+	eng["tunMTU"] = json.RawMessage("1500")
+	pl = plan(cur, payload(false).put("settings", bkSettings{Engine: eng}).p, choice)
+	if pl.err != "" || strings.Contains(texts(pl), "MTU") {
+		t.Fatalf("implicit and explicit default MTU differ in preview: %v\n%s", pl.err, texts(pl))
+	}
+}
+
 func TestPlanSubsKeptAndRenumbered(t *testing.T) {
 	cur := baseState(srv("aaaaaaaa0001", "S1", "s1.example"))
 	cur.Profiles.List[0].Source = "sub:cccccccc0001"
@@ -599,6 +616,32 @@ func TestPlanSubsKeptAndRenumbered(t *testing.T) {
 	pl = plan(baseState(), payload(true).put("subscriptions", []bkSub{evil}).p, map[string]string{"subscriptions": "replace"})
 	if !importIDRe.MatchString(pl.next.Subs[0].ID) {
 		t.Fatal(pl.next.Subs[0].ID)
+	}
+}
+
+func TestPlanGroupExclusionsFollowRemappedSubscription(t *testing.T) {
+	const subID, excludedID = "cccccccc0001", "aaaaaaaa0001"
+	cur := baseState(srv(excludedID, "Unrelated", "unrelated.example"))
+	cur.Subs = []store.Subscription{{ID: subID, Name: "Other", URL: "https://other.example/s", Interval: "manual"}}
+	follow := bkSub{ID: subID, Name: "Provider", URL: "https://provider.example/s", Interval: "manual",
+		Servers: []hysteria.Profile{srv(excludedID, "Excluded", "excluded.example"), srv("aaaaaaaa0002", "Included", "included.example")}}
+	f := groups.File{Version: 1, Groups: []groups.Group{{ID: groups.NewID("bbbbbbbb0001"), Name: "Combined", Strategy: groups.Latency,
+		Subs: []string{subID}, Excluded: []string{excludedID}}}}
+	file := payload(true).put("subscriptions", []bkSub{follow}).put("groups", f)
+	pl := plan(cur, file.p, map[string]string{"subscriptions": "add", "groups": "add"})
+	if pl.err != "" {
+		t.Fatal(pl.err)
+	}
+	g := pl.next.Groups.Groups[0]
+	restored := pl.next.Subs[1]
+	if restored.ID == subID || !slices.Equal(g.Subs, []string{restored.ID}) ||
+		len(g.Excluded) != 1 || g.Excluded[0] == excludedID {
+		t.Fatalf("group did not follow the new IDs: %+v", g)
+	}
+	p := pl.next.Profiles.Find(g.Excluded[0])
+	if p == nil || p.Host != "excluded.example" || p.Source != "sub:"+restored.ID ||
+		g.IncludesSubscriptionServer(p.ID, p.Source) || strings.Contains(texts(pl), "останется без серверов") {
+		t.Fatal("restore lost the exclusion or treated the group as empty", texts(pl))
 	}
 }
 
@@ -753,7 +796,7 @@ func TestPlanNetworks(t *testing.T) {
 		"L Правила сетей: выключены → включены.",
 		"L Неизвестная сеть: подключиться.",
 		"W Сеть «Офис»: профиля правил «удалённый профиль правил» нет — профиль правил не переключается",
-		"W Сеть «Дом» (Wi-Fi «HomeWiFi»): при подключении к ней HyRoute отключится и kill switch снимет блокировку",
+		"W Сеть «Дом» (Wi-Fi «HomeWiFi»): при подключении к ней GRoute отключится и kill switch снимет блокировку",
 	} {
 		if !strings.Contains(tx, want) {
 			t.Fatalf("%q not in\n%s", want, tx)
@@ -827,12 +870,12 @@ func TestPlanNetworksWeakening(t *testing.T) {
 		t.Fatal(texts(pl))
 	}
 	cur.Net.Enabled = false
-	if pl := plan(cur, file, map[string]string{"networks": "replace"}); !strings.Contains(texts(pl), "W Сеть «Дом» (сеть «home»): при подключении к ней HyRoute отключится") {
+	if pl := plan(cur, file, map[string]string{"networks": "replace"}); !strings.Contains(texts(pl), "W Сеть «Дом» (сеть «home»): при подключении к ней GRoute отключится") {
 		t.Fatal(texts(pl))
 	}
 	cur.Net.Enabled = true
 	file = payload(false).put("networks", netmode.Config{Version: 1, Enabled: true, Rules: []netmode.Rule{home}, Unknown: netmode.Action{Connect: netmode.Disconnect}}).p
-	if pl := plan(cur, file, map[string]string{"networks": "replace"}); !strings.Contains(texts(pl), "W В неизвестной сети HyRoute отключится") {
+	if pl := plan(cur, file, map[string]string{"networks": "replace"}); !strings.Contains(texts(pl), "W В неизвестной сети GRoute отключится") {
 		t.Fatal(texts(pl))
 	}
 }

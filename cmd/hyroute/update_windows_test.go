@@ -1,28 +1,34 @@
 package main
 
 import (
+	"fmt"
+	"os"
 	"testing"
-
-	"golang.org/x/sys/windows"
 
 	"github.com/lardan099/hyroute/internal/update"
 )
 
-// A running hyroute-updater holds its mutex: HyRoute sees it and does not
-// start a second one.
+// Exercise the real GRoute helper under the test process's elevation level.
+// A plain user mutex is intentionally ignored by the legacy global updater.
 func TestUpdaterRunning(t *testing.T) {
+	platform, exe, helper, mutex := update.Platform, update.MainExe, update.UpdaterExe, update.UpdaterMutex
+	t.Cleanup(func() {
+		update.Platform, update.MainExe, update.UpdaterExe, update.UpdaterMutex = platform, exe, helper, mutex
+	})
+	update.UseGRoute()
+	update.UpdaterMutex += fmt.Sprintf("-test-%d", os.Getpid())
 	if updaterRunning() {
-		t.Skip("an updater runs on this machine")
+		t.Fatal("test mutex already exists")
 	}
-	name, _ := windows.UTF16PtrFromString(update.UpdaterMutex)
-	h, err := windows.CreateMutex(nil, true, name)
-	if err != nil {
-		t.Skipf("no global mutex here: %v", err)
+	release, other, err := update.HoldUpdaterMutex()
+	if err != nil || other {
+		t.Fatalf("acquire updater mutex: other=%v, err=%v", other, err)
 	}
-	if !updaterRunning() {
+	running := updaterRunning()
+	release()
+	if !running {
 		t.Fatal("the updater's mutex is not seen")
 	}
-	windows.CloseHandle(h)
 	if updaterRunning() {
 		t.Fatal("seen after it was released")
 	}
